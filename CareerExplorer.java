@@ -80,8 +80,8 @@ public class CareerExplorer {
     static final String APP = "CareerExplorer";
 
     static final String[][] ADMINS = {
-        {"90028299", "12345678", "Мөнгө"},
-        {"95558748", "10203040", "Чингүн"}};
+        {"90028299", "12345678", "Pro agaa"},
+        {"95558748", "10203040", "Suga batsaan"}};
     static boolean isAdmin;
     static String adminName = "";
     static boolean isAdminPhone(String ph) { for (String[] a : ADMINS) if (a[0].equals(ph)) return true; return false; }
