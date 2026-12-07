@@ -5,33 +5,43 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Cursor;
+import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FileDialog;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.FontMetrics;
+import java.awt.Frame;
 import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Image;
-import java.awt.LinearGradientPaint;
+import java.awt.Insets;
+import java.awt.LayoutManager;
+import java.awt.Point;
 import java.awt.RadialGradientPaint;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.ActionEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Area;
+import java.awt.geom.CubicCurve2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
@@ -47,21 +57,33 @@ import java.io.InputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.io.Serializable;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
-import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import javax.imageio.ImageIO;
+import javax.swing.AbstractAction;
+import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -93,6 +115,7 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.border.MatteBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.plaf.ColorUIResource;
 import javax.swing.plaf.basic.BasicScrollBarUI;
 import javax.swing.text.AbstractDocument;
 import javax.swing.text.AttributeSet;
@@ -100,10 +123,18 @@ import javax.swing.text.BadLocationException;
 import javax.swing.text.DocumentFilter;
 
 
+/**
+ * CareerExplorer v2.0 — бүрэн шинэ дизайн.
+ *  • Шинэ өнгө: элсэн цайвар дэвсгэр + гүн хөх "бэх" өнгө + сонгож болох үндсэн өнгө (4 сонголт)
+ *  • Шинэ арын зураг: хөдөлгөөнт газрын зургийн (топографи) шугамууд, замын цэгүүд
+ *  • Том цонх → харанхуй хажуугийн цэс; жижиг цонх → хөвөгч доод цэс
+ *  • Админд: Самбар / Хэрэглэгчид / Тохиргоо табууд, CSV гаргах, түр нууц үг үүсгэх
+ *  • Хэрэглэгчид: "Хадгалсан" жагсаалт (♥), профайлын бүрдэл
+ */
 @SuppressWarnings("serial")
 public class CareerExplorer {
 
-    static final String APP = "CareerExplorer";
+    static final String APP = "CareerExplorer", VERSION = "v2.0 beta";
 
     static final String[][] ADMINS = {
         {"90028299", "12345678", "Pro agaa"},
@@ -114,34 +145,69 @@ public class CareerExplorer {
 
     static final boolean DEV_MODE = true;
 
-    /* ───────────── Өнгөний сэдэв ───────────── */
-    static final Color GRAD1 = new Color(0x6D28D9), GRAD2 = new Color(0x2563EB),
-            PRIMARY = new Color(0x5B4BDB), ACCENT = new Color(0xF59E0B), PINK = new Color(0xEC4899),
-            GREEN = new Color(0x059669), RED = new Color(0xDC2626), SLATE = new Color(0x64748B);
-    static Color BG, SURFACE, FIELD, TEXT, MUTED, LINE, SOFT;
-    static boolean dark;
-    static void applyTheme(boolean d) {
-        dark = d;
-        BG      = new Color(d ? 0x0F1020 : 0xF4F5FC);
-        SURFACE = new Color(d ? 0x1A1C33 : 0xFFFFFF);
-        FIELD   = new Color(d ? 0x23264A : 0xF8F8FE);
-        TEXT    = new Color(d ? 0xECEDFB : 0x1E1B4B);
-        MUTED   = new Color(d ? 0x9EA3CC : 0x666A91);
-        LINE    = new Color(d ? 0x32365E : 0xE0E2F2);
-        SOFT    = new Color(d ? 0x2A2C55 : 0xEEEDFC);
-    }
+    /** Энэ өргөнөөс дээш бол хажуугийн цэстэй "компьютерийн" зохион байгуулалт. */
+    static final int WIDE = 900, SIDE_W = 256;
 
+    /* ───────────── Өнгөний сэдэв ───────────── */
+    static final Color INK = new Color(0x0E1B33), LIME = new Color(0xC6F36B), CORAL = new Color(0xF0643C),
+            RED = new Color(0xE5484D), GREEN = new Color(0x12A150), AMBER = new Color(0xF5A524),
+            BLUE = new Color(0x3B6FF5), VIOLET = new Color(0x7C5CF0), SLATE = new Color(0x8A94A6);
+    /** Хэрэглэгч сонгох үндсэн өнгөнүүд: түлхүүр, нэр, өнгө. */
+    static final String[][] ACCENTS = {{"teal", "Ногоон цэнхэр", "0D9488"}, {"blue", "Хөх", "3B6FF5"},
+                                       {"violet", "Нил ягаан", "7C5CF0"}, {"coral", "Улбар шар", "EA580C"}};
+    static String accent = "teal";
+    static Color PRIMARY, BG, SURFACE, FIELD, TEXT, MUTED, LINE, SOFT, ON_SOFT, INK_BG;
+    static boolean dark;
+
+    static Color accentColor(String key) {
+        for (String[] a : ACCENTS) if (a[0].equals(key)) return new Color(Integer.parseInt(a[2], 16));
+        return new Color(0x0D9488);
+    }
+    static String accentName(String key) { for (String[] a : ACCENTS) if (a[0].equals(key)) return a[1]; return ACCENTS[0][1]; }
+    static void applyTheme(boolean d, String acc) {
+        dark = d; accent = acc; PRIMARY = accentColor(acc);
+        BG      = new Color(d ? 0x0A101C : 0xF4F2EC);
+        SURFACE = new Color(d ? 0x121A2B : 0xFFFFFF);
+        FIELD   = new Color(d ? 0x182236 : 0xF5F4F0);
+        TEXT    = new Color(d ? 0xE9EDF5 : 0x14213D);
+        MUTED   = new Color(d ? 0x8E9AB2 : 0x667085);
+        LINE    = new Color(d ? 0x223049 : 0xE7E3DA);
+        SOFT    = mix(SURFACE, PRIMARY, d ? 0.22f : 0.11f);
+        ON_SOFT = d ? mix(PRIMARY, Color.WHITE, 0.42f) : shade(PRIMARY, 0.82f);
+        INK_BG  = d ? new Color(0x0C1629) : INK;
+    }
+    static int clamp255(double v) { return (int) Math.max(0, Math.min(255, Math.round(v))); }
+    static Color mix(Color a, Color b, float t) {
+        return new Color(clamp255(a.getRed() + (b.getRed() - a.getRed()) * t), clamp255(a.getGreen() + (b.getGreen() - a.getGreen()) * t),
+                         clamp255(a.getBlue() + (b.getBlue() - a.getBlue()) * t));
+    }
+    static Color alpha(Color c, int a) { return new Color(c.getRed(), c.getGreen(), c.getBlue(), a); }
+    static Color shade(Color c, float f) { return new Color(clamp255(c.getRed() * f), clamp255(c.getGreen() * f), clamp255(c.getBlue() * f)); }
+    static Color pal(int i) { Color[] p = {PRIMARY, CORAL, BLUE, VIOLET, AMBER, GREEN}; return p[Math.floorMod(i, p.length)]; }
+    static final Color W(int a) { return new Color(255, 255, 255, a); }
+
+    /* ───────────── Тохиргоо (сэдэв + цонхны хэмжээ) ───────────── */
     static final File SETTINGS = new File("careerexplorer_settings.properties");
+    static final Properties settings = new Properties();
     static void loadSettings() {
-        Properties p = new Properties();
-        if (SETTINGS.exists()) try (InputStream in = new FileInputStream(SETTINGS)) { p.load(in); }
+        if (SETTINGS.exists()) try (InputStream in = new FileInputStream(SETTINGS)) { settings.load(in); }
         catch (IOException | IllegalArgumentException e) { e.printStackTrace(); }
-        applyTheme(Boolean.parseBoolean(p.getProperty("dark", "false")));
+        applyTheme(Boolean.parseBoolean(settings.getProperty("dark", "false")), settings.getProperty("accent", "teal"));
     }
     static void saveSettings() {
-        Properties p = new Properties(); p.setProperty("dark", String.valueOf(dark));
-        try (OutputStream out = new FileOutputStream(SETTINGS)) { p.store(out, APP); }
+        settings.setProperty("dark", String.valueOf(dark)); settings.setProperty("accent", accent);
+        try (OutputStream out = new FileOutputStream(SETTINGS)) { settings.store(out, APP); }
         catch (IOException e) { e.printStackTrace(); }
+    }
+    static int intSetting(String k, int def) {
+        try { return Integer.parseInt(settings.getProperty(k, "" + def)); } catch (NumberFormatException e) { return def; }
+    }
+    static void saveWindow() {
+        if (frame == null) return;
+        boolean max = (frame.getExtendedState() & Frame.MAXIMIZED_BOTH) != 0;
+        settings.setProperty("max", String.valueOf(max));
+        if (!max) { settings.setProperty("w", "" + frame.getWidth()); settings.setProperty("h", "" + frame.getHeight()); }
+        saveSettings();
     }
 
     static Font F = new Font("Segoe UI", Font.PLAIN, 14);
@@ -152,11 +218,13 @@ public class CareerExplorer {
         private static final long serialVersionUID = 3L;
         String role, name, phone, regno, photo, contact, location, salt, hash;
         boolean banned, termsOk;
+        /** v2: хадгалсан хэрэглэгчдийн утасны дугаар (хуучин файлд null байна). */
+        ArrayList<String> saved;
     }
     static final File DB = new File("careerexplorer_users.dat"), FLAG = new File("careerexplorer_seeded.flag"), PHOTOS = new File("photos");
     static List<User> users = new ArrayList<>();
     static User me;
-    static String startTab = "home";
+    static String startTab = "home", adminTab = "dash";
     static String loadWarning;
 
     @SuppressWarnings("unchecked")
@@ -247,164 +315,80 @@ public class CareerExplorer {
       + "8. Дүрэм зөрчсөн хэрэглэгчийг хар жагсаалтад оруулж, бүртгэлийг нь хаана. "
       + "Хүнд зөрчлийн үед цагдаа болон эрх бүхий байгууллагад хандана.";
 
-    static Color shade(Color c, float f) { return new Color((int) (c.getRed() * f), (int) (c.getGreen() * f), (int) (c.getBlue() * f)); }
-    static void pin(Graphics2D g2, double px, double py, double r) {
-        g2.setColor(ACCENT); g2.fill(new Ellipse2D.Double(px - r, py - r, 2 * r, 2 * r));
-        Path2D tip = new Path2D.Float();
-        tip.moveTo(px - r * 0.85, py + r * 0.5); tip.lineTo(px, py + r * 2.2); tip.lineTo(px + r * 0.85, py + r * 0.5); tip.closePath();
-        g2.fill(tip); g2.setColor(Color.WHITE); g2.fill(new Ellipse2D.Double(px - r * 0.4, py - r * 0.4, r * 0.8, r * 0.8));
+    /* ───────────── Хадгалсан жагсаалт ───────────── */
+    static final List<Runnable> savedListeners = new ArrayList<>();
+    static boolean isSaved(User u) { return me != null && me.saved != null && me.saved.contains(u.phone); }
+    static int savedCount() {
+        if (me == null || me.saved == null) return 0;
+        int n = 0; for (String ph : me.saved) { User u = byPhone(ph); if (u != null && !u.banned) n++; } return n;
+    }
+    static void toggleSaved(User u) {
+        if (me.saved == null) me.saved = new ArrayList<>();
+        boolean was = me.saved.remove(u.phone);
+        if (!was) me.saved.add(u.phone);
+        if (!save()) { if (was) me.saved.add(u.phone); else me.saved.remove(u.phone); return; }
+        toast(was ? "Хадгалснаас хаслаа" : "Хадгаллаа: " + u.name);
+        for (Runnable r : new ArrayList<>(savedListeners)) r.run();
     }
 
-    static class Scene {
-        static void paint(Graphics2D g, int i, int w, int h, double t) {
-            if (w < 2 || h < 40) return; // хэт жижиг хэмжээнд градиент, Random алдаа өгдөг
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            switch (i % 4) { case 0: steppe(g, w, h, t); break; case 1: city(g, w, h, t); break; case 2: trail(g, w, h, t); break; default: summit(g, w, h, t); }
-        }
-        static void ridge(Graphics2D g, int w, int h, double base, double amp, double freq, double ph, Color c) {
-            Path2D p = new Path2D.Double(); p.moveTo(0, h);
-            for (int x = 0; x <= w; x += 6) p.lineTo(x, base - amp * (0.55 + 0.45 * Math.sin(x * freq + ph)) - amp * 0.35 * Math.sin(x * freq * 2.7 + ph * 1.9));
-            p.lineTo(w, h); p.closePath(); g.setColor(c); g.fill(p);
-        }
-        static void cloud(Graphics2D g, double x, double y, double s, int a) {
-            g.setColor(new Color(255, 255, 255, a));
-            g.fill(new Ellipse2D.Double(x, y, s, s * 0.45)); g.fill(new Ellipse2D.Double(x + s * 0.25, y - s * 0.2, s * 0.5, s * 0.5)); g.fill(new Ellipse2D.Double(x + s * 0.5, y, s * 0.7, s * 0.4));
-        }
-        static void glow(Graphics2D g, double x, double y, double r, Color c) {
-            g.setPaint(new RadialGradientPaint(new Point2D.Double(x, y), (float) r, new float[]{0f, 1f}, new Color[]{c, new Color(c.getRed(), c.getGreen(), c.getBlue(), 0)}));
-            g.fill(new Rectangle2D.Double(x - r, y - r, 2 * r, 2 * r));
-        }
-        static void bird(Graphics2D g, double x, double y, double s, double ph) {
-            g.setColor(new Color(30, 27, 75, 190)); g.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            double f = Math.sin(ph) * s * 0.5;
-            g.draw(new Path2D.Double() {{ moveTo(x - s, y - f); quadTo(x - s * 0.4, y - s * 0.5, x, y); quadTo(x + s * 0.4, y - s * 0.5, x + s, y - f); }});
-        }
-        static void tree(Graphics2D g, double x, double y, double s) {
-            g.setColor(new Color(0x7C4A21)); g.fill(new Rectangle2D.Double(x - s * 0.05, y - s * 0.3, s * 0.1, s * 0.3));
-            g.setColor(new Color(0x2F7D4F)); g.fill(new Ellipse2D.Double(x - s * 0.22, y - s * 0.75, s * 0.44, s * 0.55));
-            g.setColor(new Color(0x3E9A63)); g.fill(new Ellipse2D.Double(x - s * 0.16, y - s * 0.95, s * 0.32, s * 0.4));
-        }
-        static void walker(Graphics2D g, double x, double y, double s, double ph, Color c) {
-            double bob = Math.abs(Math.sin(ph)) * 3 * s;
-            g.setColor(c); g.fill(new Ellipse2D.Double(x - 6 * s, y - 56 * s - bob, 12 * s, 12 * s));
-            g.fill(new RoundRectangle2D.Double(x - 7 * s, y - 42 * s - bob, 14 * s, 28 * s, 8 * s, 8 * s));
-            g.setStroke(new BasicStroke((float) (4 * s), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            double sw = 8 * s * Math.sin(ph);
-            g.draw(new Line2D.Double(x, y - 16 * s - bob, x + sw, y)); g.draw(new Line2D.Double(x, y - 16 * s - bob, x - sw, y));
-        }
-
-        static void steppe(Graphics2D g, int w, int h, double t) {
-            g.setPaint(new GradientPaint(0, 0, new Color(0x312E81), 0, (float) (h * 0.72), new Color(0xFDBA74))); g.fillRect(0, 0, w, h);
-            double sx = w * 0.76, sy = h * 0.64 - h * 0.10 * (0.5 + 0.5 * Math.sin(t * 0.3));
-            glow(g, sx, sy, h * 0.6, new Color(255, 236, 170, 215));
-            g.setColor(new Color(0xFFE9A8)); g.fill(new Ellipse2D.Double(sx - h * 0.08, sy - h * 0.08, h * 0.16, h * 0.16));
-            for (int i = 0; i < 4; i++) cloud(g, ((i * 0.31 + t * 0.012 * (i + 1)) % 1.4 - 0.2) * w, h * (0.10 + 0.07 * (i % 3)), h * (0.30 + 0.05 * i), 150);
-            ridge(g, w, h, h * 0.68, h * 0.16, 0.011, 1.0, new Color(0x8A78C4)); ridge(g, w, h, h * 0.74, h * 0.12, 0.016, 3.0, new Color(0x5B4B9E));
-            ridge(g, w, h, h * 0.80, h * 0.08, 0.02, 5.0, new Color(0x3D3480));
-            Path2D gr = new Path2D.Double(); gr.moveTo(0, h);
-            for (int x = 0; x <= w; x += 8) gr.lineTo(x, h * 0.84 + Math.sin(x * 0.02 + t * 0.6) * 2.5);
-            gr.lineTo(w, h); gr.closePath();
-            g.setPaint(new GradientPaint(0, (float) (h * 0.82), new Color(0x58A56B), 0, h, new Color(0x1F5233))); g.fill(gr);
-            double gx = w * 0.60, gy = h * 0.93, gw = h * 0.36, gh = h * 0.14;
-            g.setColor(new Color(0xFAFAFA)); g.fill(new RoundRectangle2D.Double(gx - gw / 2, gy - gh, gw, gh, 8, 8));
-            Path2D roof = new Path2D.Double(); roof.moveTo(gx - gw * 0.58, gy - gh); roof.quadTo(gx - gw * 0.3, gy - gh * 1.6, gx, gy - gh * 1.75);
-            roof.quadTo(gx + gw * 0.3, gy - gh * 1.6, gx + gw * 0.58, gy - gh); roof.closePath();
-            g.setColor(new Color(0xF1F5F9)); g.fill(roof); g.setColor(new Color(0x2563EB)); g.setStroke(new BasicStroke(2.5f)); g.draw(roof);
-            g.setColor(new Color(0x2563EB)); g.fill(new Rectangle2D.Double(gx - gw / 2, gy - gh * 1.02, gw, gh * 0.12));
-            g.setColor(new Color(0xD97706)); g.fill(new RoundRectangle2D.Double(gx - gw * 0.11, gy - gh * 0.78, gw * 0.22, gh * 0.78, 4, 4));
-            g.setColor(new Color(0xDC2626)); g.fill(new Rectangle2D.Double(gx - gw * 0.03, gy - gh * 1.95, gw * 0.06, gh * 0.25));
-            for (int i = 0; i < 3; i++) bird(g, ((t * 0.05 + i * 0.22) % 1.3 - 0.15) * w, h * (0.22 + 0.06 * i) + Math.sin(t + i) * 4, h * 0.035, t * 6 + i);
-        }
-
-        static void city(Graphics2D g, int w, int h, double t) {
-            g.setPaint(new LinearGradientPaint(new Point2D.Float(0, 0), new Point2D.Float(0, h), new float[]{0f, 0.6f, 1f},
-                    new Color[]{new Color(0x0B1026), new Color(0x6D28D9), new Color(0xF472B6)}));
-            g.fillRect(0, 0, w, h);
-            for (int i = 0; i < 36; i++) {
-                int a = (int) (110 + 110 * Math.sin(t * 2 + i));
-                g.setColor(new Color(255, 255, 255, Math.max(30, Math.min(255, a))));
-                g.fill(new Ellipse2D.Double((i * 97) % Math.max(1, w), (i * 53) % Math.max(1, (int) (h * 0.5)), 2.2, 2.2));
-            }
-            glow(g, w * 0.78, h * 0.2, h * 0.3, new Color(255, 240, 200, 160));
-            g.setColor(new Color(0xFEF3C7)); g.fill(new Ellipse2D.Double(w * 0.78 - h * 0.07, h * 0.2 - h * 0.07, h * 0.14, h * 0.14));
-            for (int layer = 0; layer < 2; layer++) {
-                Random r = new Random(11 + layer * 5); int x = -10;
-                while (x < w) {
-                    int bw = 30 + r.nextInt(30); double bh = h * (layer == 0 ? 0.26 : 0.34) + r.nextInt((int) (h * (layer == 0 ? 0.20 : 0.26)));
-                    g.setColor(layer == 0 ? new Color(0x2B2A6E) : new Color(0x14123B)); g.fill(new Rectangle2D.Double(x, h - bh, bw, bh));
-                    for (int wy = (int) (h - bh) + 8; wy < h - 8; wy += 12)
-                        for (int wx = x + 6; wx < x + bw - 8; wx += 10) {
-                            boolean lit = ((wx * 31 + wy * 17 + layer * 7 + (int) (t * 0.8)) % 7) < 3;
-                            g.setColor(lit ? new Color(253, 230, 138, layer == 0 ? 150 : 235) : new Color(255, 255, 255, 14));
-                            g.fill(new Rectangle2D.Double(wx, wy, 5, 6));
-                        }
-                    x += bw + 2 + r.nextInt(6);
-                }
-            }
-            double cx = ((t * 0.12) % 1.2 - 0.1) * w;
-            g.setColor(new Color(0xFDE68A)); g.fill(new RoundRectangle2D.Double(cx, h - 9, 22, 6, 4, 4));
-            glow(g, cx + 22, h - 6, 14, new Color(255, 240, 160, 150));
-        }
-
-        static void trail(Graphics2D g, int w, int h, double t) {
-            g.setPaint(new GradientPaint(0, 0, new Color(0x60A5FA), 0, (float) (h * 0.7), new Color(0xFDE7C4))); g.fillRect(0, 0, w, h);
-            glow(g, w * 0.22, h * 0.28, h * 0.55, new Color(255, 244, 200, 190));
-            for (int i = 0; i < 3; i++) cloud(g, ((i * 0.4 + t * 0.01 * (i + 1)) % 1.4 - 0.2) * w, h * (0.12 + 0.08 * i), h * 0.3, 190);
-            ridge(g, w, h, h * 0.60, h * 0.14, 0.012, 2.0, new Color(0x86C79A)); ridge(g, w, h, h * 0.68, h * 0.12, 0.018, 0.5, new Color(0x4FA571));
-            g.setPaint(new GradientPaint(0, (float) (h * 0.7), new Color(0x3E8E5A), 0, h, new Color(0x23603D))); g.fillRect(0, (int) (h * 0.72), w, h);
-            Path2D road = new Path2D.Double(); road.moveTo(w * 0.53, h * 0.64); road.quadTo(w * 0.62, h * 0.78, w * 0.80, h);
-            road.lineTo(w * 0.20, h); road.quadTo(w * 0.50, h * 0.80, w * 0.51, h * 0.64); road.closePath();
-            g.setColor(new Color(0xE6CF9B)); g.fill(road);
-            g.setColor(new Color(255, 255, 255, 200)); g.setStroke(new BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{6, 10}, (float) (160 - (t * 25) % 160)));
-            g.draw(new Path2D.Double() {{ moveTo(w * 0.52, h * 0.65); quadTo(w * 0.55, h * 0.8, w * 0.50, h); }});
-            tree(g, w * 0.92, h * 0.84, h * 0.34); tree(g, w * 0.07, h * 0.90, h * 0.30); tree(g, w * 0.84, h * 0.72, h * 0.20);
-            double s = h / 230.0, x = w * 0.30 + w * 0.34 * ((t * 0.06) % 1.0), ph = t * 6;
-            walker(g, x, h * 0.93, s, ph, new Color(0x1E1B4B)); walker(g, x + 30 * s, h * 0.93, s, ph + 1.3, new Color(0x9D174D));
-            g.setColor(new Color(0x7C4A21)); g.fill(new Rectangle2D.Double(w * 0.62, h * 0.66, 3, h * 0.17));
-            g.setColor(new Color(0xFDE68A)); g.fill(new Path2D.Double() {{ moveTo(w * 0.62 - 26, h * 0.67); lineTo(w * 0.62 + 18, h * 0.67); lineTo(w * 0.62 + 28, h * 0.70); lineTo(w * 0.62 + 18, h * 0.73); lineTo(w * 0.62 - 26, h * 0.73); closePath(); }});
-            for (int i = 0; i < 3; i++) bird(g, ((t * 0.04 + i * 0.25) % 1.3 - 0.15) * w, h * (0.2 + 0.05 * i), h * 0.03, t * 6 + i);
-        }
-
-        static void summit(Graphics2D g, int w, int h, double t) {
-            g.setPaint(new LinearGradientPaint(new Point2D.Float(0, 0), new Point2D.Float(0, h), new float[]{0f, 0.65f, 1f},
-                    new Color[]{new Color(0x2563EB), new Color(0x67E8F9), new Color(0xFEF3C7)}));
-            g.fillRect(0, 0, w, h);
-            double rx = w * 0.80, ry = h * 0.22; Graphics2D r = (Graphics2D) g.create(); r.translate(rx, ry);
-            for (int i = 0; i < 12; i++) {
-                double a1 = t * 0.12 + i * Math.PI / 6, a2 = a1 + Math.PI / 18, R = w;
-                r.setColor(new Color(255, 255, 255, 38)); r.fill(new Path2D.Double() {{ moveTo(0, 0); lineTo(R * Math.cos(a1), R * Math.sin(a1)); lineTo(R * Math.cos(a2), R * Math.sin(a2)); closePath(); }});
-            }
-            r.dispose();
-            glow(g, rx, ry, h * 0.35, new Color(255, 250, 200, 220));
-            g.setColor(new Color(0xFFF7C2)); g.fill(new Ellipse2D.Double(rx - h * 0.06, ry - h * 0.06, h * 0.12, h * 0.12));
-            double px = w * 0.60, py = h * 0.26;
-            Path2D m = new Path2D.Double(); m.moveTo(w * 0.05, h); m.lineTo(w * 0.30, h * 0.58); m.lineTo(px - w * 0.04, py + h * 0.10); m.lineTo(px, py);
-            m.lineTo(px + w * 0.05, py + h * 0.12); m.lineTo(w * 0.86, h * 0.60); m.lineTo(w * 1.05, h); m.closePath();
-            g.setPaint(new GradientPaint(0, (float) py, new Color(0x6366F1), 0, h, new Color(0x312E81))); g.fill(m);
-            g.setColor(Color.WHITE); g.fill(new Path2D.Double() {{ moveTo(px, py); lineTo(px - w * 0.04, py + h * 0.10); lineTo(px - w * 0.015, py + h * 0.08); lineTo(px, py + h * 0.13); lineTo(px + w * 0.02, py + h * 0.08); lineTo(px + w * 0.05, py + h * 0.12); closePath(); }});
-            double fh = h * 0.2;
-            g.setColor(new Color(0x1E1B4B)); g.setStroke(new BasicStroke(2.5f)); g.draw(new Line2D.Double(px, py, px, py - fh));
-            Path2D flag = new Path2D.Double(); flag.moveTo(px, py - fh);
-            for (int k = 0; k <= 16; k++) flag.lineTo(px + k * h * 0.011, py - fh + Math.sin(t * 4 + k * 0.5) * 3);
-            for (int k = 16; k >= 0; k--) flag.lineTo(px + k * h * 0.011, py - fh + h * 0.075 + Math.sin(t * 4 + k * 0.5) * 3);
-            flag.closePath(); g.setColor(new Color(0xEC4899)); g.fill(flag);
-            ridge(g, w, h, h * 0.86, h * 0.10, 0.015, 2.0, new Color(0x2E8B57)); ridge(g, w, h, h * 0.94, h * 0.06, 0.02, 4.0, new Color(0x1F5233));
-            Color[] conf = {new Color(0xF59E0B), new Color(0xEC4899), Color.WHITE, new Color(0xA7F3D0)};
-            for (int k = 0; k < 24; k++) {
-                double x = w * 0.45 + ((k * 53) % Math.max(1, (int) (w * 0.5))), y = ((t * 55 + k * 37) % (h + 20)) - 10;
-                g.setColor(conf[k % 4]); g.fill(new RoundRectangle2D.Double(x, y, 7, 7, 3, 3));
-            }
-        }
-    }
-
-
-    /* ───────────── Туслах зүйлс ───────────── */
+    /* ───────────── Зураг зурах туслахууд ───────────── */
     static Graphics2D smooth(Graphics g0) {
         Graphics2D g = (Graphics2D) g0.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
         return g;
+    }
+    static void glow(Graphics2D g, double x, double y, double r, Color c) {
+        if (r < 1) return;
+        g.setPaint(new RadialGradientPaint(new Point2D.Double(x, y), (float) r, new float[]{0f, 1f}, new Color[]{c, alpha(c, 0)}));
+        g.fill(new Rectangle2D.Double(x - r, y - r, 2 * r, 2 * r));
+    }
+    /** Газрын зургийн өндрийн шугам шиг давхар цагиргууд. */
+    static void hill(Graphics2D g, double cx, double cy, double R, int rings, double t, double seed, int a) {
+        g.setStroke(new BasicStroke(1.2f));
+        for (int k = 1; k <= rings; k++) {
+            double r = R * k / rings; Path2D p = new Path2D.Double();
+            for (int i = 0; i <= 90; i++) {
+                double an = i * Math.PI * 2 / 90;
+                double rr = r * (1 + 0.10 * Math.sin(3 * an + seed + t * 0.15 + k * 0.35) + 0.05 * Math.sin(5 * an - seed * 1.7 - t * 0.1 + k * 0.22));
+                double x = cx + rr * Math.cos(an), y = cy + rr * 0.8 * Math.sin(an);
+                if (i == 0) p.moveTo(x, y); else p.lineTo(x, y);
+            }
+            p.closePath(); g.setColor(W(k % 4 == 0 ? a * 2 : a)); g.draw(p);
+        }
+    }
+    static Point2D cubic(double u, double x0, double y0, double x1, double y1, double x2, double y2, double x3, double y3) {
+        double v = 1 - u;
+        return new Point2D.Double(v * v * v * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x3,
+                                  v * v * v * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y3);
+    }
+    static void mapPin(Graphics2D g, double x, double y, double r, Color c) {
+        Path2D p = new Path2D.Double();
+        p.moveTo(x, y); p.curveTo(x - r * 1.6, y - r * 1.6, x - r, y - r * 3.1, x, y - r * 3.1); p.curveTo(x + r, y - r * 3.1, x + r * 1.6, y - r * 1.6, x, y);
+        g.setColor(c); g.fill(p); g.setColor(INK); g.fill(new Ellipse2D.Double(x - r * 0.42, y - r * 2.45, r * 0.84, r * 0.84));
+    }
+    /** Үндсэн арын зураг: бэх өнгийн дэвсгэр, өнгөт туяа, хөдөлгөөнт өндрийн шугам, замын цэгүүд. */
+    static void topo(Graphics2D g, int w, int h, double t, boolean route) {
+        if (w < 2 || h < 2) return;
+        g.setPaint(new GradientPaint(0, 0, INK_BG, w, h, mix(INK_BG, PRIMARY, 0.28f))); g.fillRect(0, 0, w, h);
+        double m = Math.max(w, h);
+        glow(g, w * 0.86, h * 0.12, m * 0.5, alpha(PRIMARY, 120));
+        glow(g, w * 0.05, h * 1.0, m * 0.4, alpha(LIME, 34));
+        hill(g, w * 0.80, h * 0.30, Math.min(w, h) * 0.95, 15, t, 0, 15);
+        hill(g, w * 0.12, h * 0.92, Math.min(w, h) * 0.75, 11, t, 2, 13);
+        if (route) {
+            double x0 = w * 0.12, y0 = h * 0.86, x3 = w * 0.80, y3 = h * 0.30;
+            Path2D p = new Path2D.Double(); p.moveTo(x0, y0); p.curveTo(w * 0.40, h * 0.95, w * 0.45, h * 0.25, x3, y3);
+            g.setStroke(new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{1.5f, 9}, (float) (1000 - (t * 12) % 1000)));
+            g.setColor(alpha(LIME, 170)); g.draw(p);
+            g.setColor(LIME); g.fill(new Ellipse2D.Double(x0 - 5, y0 - 5, 10, 10));
+            mapPin(g, x3, y3, 8, LIME);
+            double u = (t * 0.06) % 1.0;
+            Point2D q = cubic(u, x0, y0, w * 0.40, h * 0.95, w * 0.45, h * 0.25, x3, y3);
+            glow(g, q.getX(), q.getY(), 18, alpha(LIME, 120));
+            g.setColor(Color.WHITE); g.fill(new Ellipse2D.Double(q.getX() - 4, q.getY() - 4, 8, 8));
+        }
     }
 
     /** Emoji нь Windows дээрх Java-д дөрвөлжин болж харагддаг тул дүрсийг өөрсдөө зурна. */
@@ -424,6 +408,9 @@ public class CareerExplorer {
                     p.moveTo(10, 21); p.lineTo(10, 15); p.lineTo(14, 15); p.lineTo(14, 21); g.draw(p); break;
                 case "user":
                     g.draw(new Ellipse2D.Double(8, 3, 8, 8)); p.moveTo(4, 21); p.curveTo(4, 12, 20, 12, 20, 21); g.draw(p); break;
+                case "users":
+                    g.draw(new Ellipse2D.Double(5, 4, 7, 7)); p.moveTo(2, 20); p.curveTo(2, 12, 15, 12, 15, 20);
+                    p.moveTo(15, 4.5); p.curveTo(19.5, 4.5, 19.5, 11, 15, 11); p.moveTo(17.5, 13.5); p.curveTo(20.5, 14.5, 22, 17, 22, 20); g.draw(p); break;
                 case "gear":
                     g.draw(new Ellipse2D.Double(9, 9, 6, 6)); g.draw(new Ellipse2D.Double(5.5, 5.5, 13, 13));
                     for (int i = 0; i < 8; i++) {
@@ -448,69 +435,178 @@ public class CareerExplorer {
                 case "exit":
                     p.moveTo(10, 4); p.lineTo(4, 4); p.lineTo(4, 20); p.lineTo(10, 20);
                     p.moveTo(10, 12); p.lineTo(21, 12); p.moveTo(17, 8); p.lineTo(21, 12); p.lineTo(17, 16); g.draw(p); break;
+                case "briefcase":
+                    g.draw(new RoundRectangle2D.Double(3, 7, 18, 13, 4, 4)); g.draw(new RoundRectangle2D.Double(9, 3.5, 6, 3.5, 2, 2));
+                    g.draw(new Line2D.Double(3, 13, 21, 13)); break;
+                case "building":
+                    g.draw(new RoundRectangle2D.Double(5, 3, 14, 18, 3, 3));
+                    for (int r = 0; r < 3; r++) { g.draw(new Line2D.Double(9, 7 + r * 3.5, 10, 7 + r * 3.5)); g.draw(new Line2D.Double(14, 7 + r * 3.5, 15, 7 + r * 3.5)); }
+                    p.moveTo(10.5, 21); p.lineTo(10.5, 18); p.lineTo(13.5, 18); p.lineTo(13.5, 21); g.draw(p); break;
+                case "shield":
+                    p.moveTo(12, 3); p.lineTo(20, 6); p.lineTo(20, 12); p.curveTo(20, 17, 16, 20, 12, 21); p.curveTo(8, 20, 4, 17, 4, 12); p.lineTo(4, 6); p.closePath();
+                    p.moveTo(8.5, 12); p.lineTo(11, 14.5); p.lineTo(15.5, 9.5); g.draw(p); break;
+                case "moon": {
+                    Area a = new Area(new Ellipse2D.Double(4, 4, 16, 16)); a.subtract(new Area(new Ellipse2D.Double(9, 1, 15, 15))); g.draw(a); break;
+                }
+                case "bell":
+                    p.moveTo(6, 16); p.lineTo(6, 11); p.curveTo(6, 7, 9, 4.5, 12, 4.5); p.curveTo(15, 4.5, 18, 7, 18, 11); p.lineTo(18, 16); p.lineTo(20, 18); p.lineTo(4, 18); p.closePath();
+                    p.moveTo(10, 21); p.quadTo(12, 22.5, 14, 21); g.draw(p); break;
+                case "sound":
+                    p.moveTo(4, 9); p.lineTo(8, 9); p.lineTo(13, 5); p.lineTo(13, 19); p.lineTo(8, 15); p.lineTo(4, 15); p.closePath();
+                    p.moveTo(16.5, 9); p.quadTo(18.5, 12, 16.5, 15); p.moveTo(19, 6.5); p.quadTo(23, 12, 19, 17.5); g.draw(p); break;
+                case "doc":
+                    g.draw(new RoundRectangle2D.Double(5, 3, 14, 18, 4, 4));
+                    g.draw(new Line2D.Double(9, 8, 15, 8)); g.draw(new Line2D.Double(9, 12, 15, 12)); g.draw(new Line2D.Double(9, 16, 13, 16)); break;
+                case "check":
+                    p.moveTo(5, 12.5); p.lineTo(10, 17); p.lineTo(19, 7); g.draw(p); break;
+                case "edit":
+                    p.moveTo(4, 20); p.lineTo(4, 16); p.lineTo(15, 5); p.lineTo(19, 9); p.lineTo(8, 20); p.closePath(); g.draw(p);
+                    g.draw(new Line2D.Double(12.5, 7.5, 16.5, 11.5)); break;
+                case "trash":
+                    p.moveTo(4, 7); p.lineTo(20, 7); p.moveTo(9, 7); p.lineTo(9, 4); p.lineTo(15, 4); p.lineTo(15, 7);
+                    p.moveTo(6, 7); p.lineTo(7, 20); p.lineTo(17, 20); p.lineTo(18, 7); g.draw(p); break;
+                case "ban":
+                    g.draw(new Ellipse2D.Double(3, 3, 18, 18)); g.draw(new Line2D.Double(6.6, 6.6, 17.4, 17.4)); break;
+                case "lock":
+                    g.draw(new RoundRectangle2D.Double(5, 11, 14, 10, 4, 4));
+                    p.moveTo(8, 11); p.lineTo(8, 8); p.curveTo(8, 3, 16, 3, 16, 8); p.lineTo(16, 11); g.draw(p); break;
+                case "key":
+                    g.draw(new Ellipse2D.Double(2.5, 8, 8, 8)); p.moveTo(10.5, 12); p.lineTo(21, 12); p.moveTo(17, 12); p.lineTo(17, 15.5); p.moveTo(20, 12); p.lineTo(20, 14.5); g.draw(p); break;
+                case "id":
+                    g.draw(new RoundRectangle2D.Double(3, 5, 18, 14, 4, 4)); g.draw(new Ellipse2D.Double(6, 8.5, 4.5, 4.5));
+                    p.moveTo(5.5, 16.5); p.quadTo(8.25, 13.5, 11, 16.5); g.draw(p);
+                    g.draw(new Line2D.Double(14, 10, 18, 10)); g.draw(new Line2D.Double(14, 14, 18, 14)); break;
+                case "camera":
+                    g.draw(new RoundRectangle2D.Double(3, 7, 18, 13, 4, 4)); g.draw(new Ellipse2D.Double(8.5, 9.5, 7, 7));
+                    p.moveTo(8, 7); p.lineTo(9.5, 4.5); p.lineTo(14.5, 4.5); p.lineTo(16, 7); g.draw(p); break;
+                case "route":
+                    g.draw(new Ellipse2D.Double(3, 15, 5, 5)); g.draw(new Ellipse2D.Double(16, 4, 5, 5));
+                    p.moveTo(5.5, 15); p.curveTo(5.5, 8, 18.5, 16, 18.5, 9); g.draw(p); break;
+                case "flag":
+                    g.draw(new Line2D.Double(5, 21, 5, 4)); p.moveTo(5, 4); p.lineTo(18, 4); p.lineTo(15, 8.5); p.lineTo(18, 13); p.lineTo(5, 13); g.draw(p); break;
+                case "heart": case "heartfill":
+                    p.moveTo(12, 20.5); p.curveTo(5, 15.5, 2.5, 12, 2.5, 8.5); p.curveTo(2.5, 5.5, 4.8, 3.5, 7.5, 3.5); p.curveTo(9.5, 3.5, 11, 4.6, 12, 6.2);
+                    p.curveTo(13, 4.6, 14.5, 3.5, 16.5, 3.5); p.curveTo(19.2, 3.5, 21.5, 5.5, 21.5, 8.5); p.curveTo(21.5, 12, 19, 15.5, 12, 20.5); p.closePath();
+                    if (kind.equals("heartfill")) g.fill(p); g.draw(p); break;
+                case "dash":
+                    g.draw(new RoundRectangle2D.Double(3.5, 3.5, 7, 7, 3, 3)); g.draw(new RoundRectangle2D.Double(13.5, 3.5, 7, 7, 3, 3));
+                    g.draw(new RoundRectangle2D.Double(3.5, 13.5, 7, 7, 3, 3)); g.draw(new RoundRectangle2D.Double(13.5, 13.5, 7, 7, 3, 3)); break;
+                case "download":
+                    p.moveTo(12, 4); p.lineTo(12, 15); p.moveTo(7, 10); p.lineTo(12, 15); p.lineTo(17, 10); p.moveTo(4, 20); p.lineTo(20, 20); g.draw(p); break;
+                case "refresh":
+                    g.draw(new Arc2D.Double(4, 4, 16, 16, 40, 290, Arc2D.OPEN)); p.moveTo(19.5, 3.5); p.lineTo(19, 8.5); p.lineTo(14, 8); g.draw(p); break;
+                case "palette":
+                    g.draw(new Ellipse2D.Double(3, 3, 18, 18));
+                    for (double[] d : new double[][]{{8, 9}, {12, 6.8}, {16, 9}, {8.5, 14}}) g.fill(new Ellipse2D.Double(d[0] - 1.4, d[1] - 1.4, 2.8, 2.8));
+                    break;
+                case "info":
+                    g.draw(new Ellipse2D.Double(3, 3, 18, 18)); g.draw(new Line2D.Double(12, 11, 12, 16)); g.fill(new Ellipse2D.Double(11, 7, 2, 2)); break;
+                case "compass":
+                    g.draw(new Ellipse2D.Double(3, 3, 18, 18)); p.moveTo(15.5, 8.5); p.lineTo(13.2, 13.2); p.lineTo(8.5, 15.5); p.lineTo(10.8, 10.8); p.closePath(); g.draw(p); break;
+                case "x":
+                    g.draw(new Line2D.Double(6, 6, 18, 18)); g.draw(new Line2D.Double(18, 6, 6, 18)); break;
                 default: break;
             }
             g.dispose();
         }
     }
 
-    /* ───────────── Хөдөлгөөнт дэвсгэрүүд ───────────── */
-    static class Gradient extends JPanel {
-        boolean animated; javax.swing.Timer timer; final long t0 = System.nanoTime();
-        Gradient() { setOpaque(true); }
-        Gradient animated() { animated = true; return this; }
+    /* ───────────── Зохион байгуулалт (responsive) ───────────── */
+
+    /** Ганц хүүхдийг дунд нь байрлуулж, өргөнийг нь max-аас хэтрүүлэхгүй. */
+    static class Center extends JPanel {
+        final int max;
+        Center(Component c, int max) { super(null); this.max = max; setOpaque(false); setAlignmentX(Component.LEFT_ALIGNMENT); add(c); }
+        @Override public Dimension getPreferredSize() {
+            Insets in = getInsets(); Dimension d = getComponent(0).getPreferredSize();
+            return new Dimension(Math.min(max, d.width) + in.left + in.right, d.height + in.top + in.bottom);
+        }
+        @Override public Dimension getMinimumSize() { return new Dimension(0, getPreferredSize().height); }
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        @Override public void doLayout() {
+            Insets in = getInsets(); int avail = getWidth() - in.left - in.right, w = Math.min(max, Math.max(0, avail));
+            getComponent(0).setBounds(in.left + (avail - w) / 2, in.top, w, getHeight() - in.top - in.bottom);
+        }
+    }
+
+    /** Өргөнөөс хамаарч баганын тоо нь өөрчлөгддөг тор. */
+    static class RGrid implements LayoutManager {
+        final int min, gap, maxCols; int lastCols = -1;
+        RGrid(int min, int gap, int maxCols) { this.min = min; this.gap = gap; this.maxCols = maxCols; }
+        int width(Container p) { Insets in = p.getInsets(); return p.getWidth() - in.left - in.right; }
+        int cols(Container p) { int w = width(p); return w <= 0 ? 1 : Math.max(1, Math.min(maxCols, (w + gap) / (min + gap))); }
+        int[] rowHeights(Container p, int cols) {
+            int n = p.getComponentCount(), rows = (n + cols - 1) / cols; int[] hs = new int[rows];
+            for (int i = 0; i < n; i++) hs[i / cols] = Math.max(hs[i / cols], p.getComponent(i).getPreferredSize().height);
+            return hs;
+        }
+        @Override public void addLayoutComponent(String n, Component c) { }
+        @Override public void removeLayoutComponent(Component c) { }
+        @Override public Dimension preferredLayoutSize(Container p) {
+            int cols = cols(p); lastCols = cols; Insets in = p.getInsets(); int h = 0;
+            int[] hs = rowHeights(p, cols); for (int i = 0; i < hs.length; i++) h += hs[i] + (i > 0 ? gap : 0);
+            return new Dimension(min + in.left + in.right, h + in.top + in.bottom);
+        }
+        @Override public Dimension minimumLayoutSize(Container p) { return preferredLayoutSize(p); }
+        @Override public void layoutContainer(Container p) {
+            int cols = cols(p); Insets in = p.getInsets(); int w = width(p), cw = (w - gap * (cols - 1)) / cols, y = in.top;
+            int[] hs = rowHeights(p, cols);
+            for (int i = 0; i < p.getComponentCount(); i++) {
+                int r = i / cols, k = i % cols;
+                p.getComponent(i).setBounds(in.left + k * (cw + gap), y, cw, hs[r]);
+                if (k == cols - 1 || i == p.getComponentCount() - 1) y += hs[r] + gap;
+            }
+            if (cols != lastCols) { lastCols = cols; SwingUtilities.invokeLater(p::revalidate); }
+        }
+    }
+    static JPanel rgrid(int min, int gap) { return rgrid(min, gap, Integer.MAX_VALUE); }
+    static JPanel rgrid(int min, int gap, int maxCols) {
+        JPanel p = new JPanel(new RGrid(min, gap, maxCols)) {
+            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        };
+        p.setOpaque(false); p.setAlignmentX(Component.LEFT_ALIGNMENT); return p;
+    }
+
+    /* ───────────── Хөдөлгөөнт дэвсгэр, лого, слайд ───────────── */
+    /** Топографи дэвсгэртэй самбар (нүүрний баннер, профайл, админ). */
+    static class TopoPanel extends JPanel {
+        final boolean animated; final int radius; final boolean route; javax.swing.Timer timer; final long t0 = System.nanoTime();
+        TopoPanel(boolean animated, int radius, boolean route) {
+            this.animated = animated; this.radius = radius; this.route = route; setOpaque(radius == 0);
+            setAlignmentX(Component.LEFT_ALIGNMENT);
+        }
         @Override public void addNotify() {
             super.addNotify();
             if (animated) { timer = new javax.swing.Timer(40, e -> { if (isShowing()) repaint(); }); timer.start(); }
         }
         @Override public void removeNotify() { if (timer != null) timer.stop(); super.removeNotify(); }
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
         @Override protected void paintComponent(Graphics g) {
-            int w = getWidth(), h = getHeight();
-            if (w < 1 || h < 1) return;
             Graphics2D g2 = smooth(g);
-            g2.setPaint(new GradientPaint(0, 0, GRAD1, w, h, GRAD2)); g2.fillRect(0, 0, w, h);
-            g2.setColor(new Color(255, 255, 255, 18));
-            g2.fillOval(w - 140, -60, 220, 220); g2.fillOval(-60, h - 80, 160, 160);
-            if (animated) {
-                double t = (System.nanoTime() - t0) / 1e9;
-                for (int i = 0; i < 7; i++) {
-                    double x = w * ((i * 0.23 + 0.015 * t * (i + 1)) % 1.0), y = h * (0.5 + 0.38 * Math.sin(t * 0.5 + i * 1.7)), r = 10 + i * 4;
-                    g2.setColor(new Color(255, 255, 255, 18)); g2.fill(new Ellipse2D.Double(x - r, y - r, 2 * r, 2 * r));
-                }
-                g2.setStroke(new BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{2, 9}, 0));
-                g2.setColor(new Color(255, 255, 255, 140));
-                Path2D path = new Path2D.Double();
-                for (int i = 0; i <= 80; i++) {
-                    double u = i / 80.0, y = h - 20 + Math.sin(u * Math.PI * 3) * 7;
-                    if (i == 0) path.moveTo(u * w, y); else path.lineTo(u * w, y);
-                }
-                g2.draw(path);
-                double u = (t * 0.1) % 1.0;
-                pin(g2, u * w, h - 20 + Math.sin(u * Math.PI * 3) * 7 - 18, 7);
-            }
+            if (radius > 0) g2.clip(new RoundRectangle2D.Double(0, 0, getWidth(), getHeight(), radius, radius));
+            topo(g2, getWidth(), getHeight(), animated ? (System.nanoTime() - t0) / 1e9 : 4, route);
             g2.dispose();
         }
     }
 
+    /** Шинэ лого: үндсэн өнгөтэй дөрвөлжин дотор луужингийн зүү. */
     static class Logo extends JComponent {
         final int s;
-        Logo(int size) {
-            s = size; Dimension d = new Dimension(size, size);
-            setPreferredSize(d); setMinimumSize(d); setMaximumSize(d);
+        Logo(int size) { s = size; Dimension d = new Dimension(size, size); setPreferredSize(d); setMinimumSize(d); setMaximumSize(d); }
+        static void draw(Graphics2D g, int s) {
+            double cx = s / 2.0, cy = s / 2.0;
+            g.setPaint(new GradientPaint(0, 0, mix(PRIMARY, Color.WHITE, 0.18f), s, s, shade(PRIMARY, 0.72f)));
+            g.fill(new RoundRectangle2D.Double(0, 0, s, s, s * 0.36, s * 0.36));
+            g.setColor(W(80)); g.setStroke(new BasicStroke(Math.max(1f, s / 24f)));
+            g.draw(new Ellipse2D.Double(cx - s * 0.30, cy - s * 0.30, s * 0.60, s * 0.60));
+            Graphics2D n = (Graphics2D) g.create(); n.rotate(Math.toRadians(40), cx, cy);
+            Path2D north = new Path2D.Double(); north.moveTo(cx, cy - s * 0.30); north.lineTo(cx + s * 0.09, cy); north.lineTo(cx - s * 0.09, cy); north.closePath();
+            Path2D south = new Path2D.Double(); south.moveTo(cx, cy + s * 0.30); south.lineTo(cx + s * 0.09, cy); south.lineTo(cx - s * 0.09, cy); south.closePath();
+            n.setColor(Color.WHITE); n.fill(north); n.setColor(W(130)); n.fill(south); n.dispose();
+            g.setColor(LIME); g.fill(new Ellipse2D.Double(cx - s * 0.055, cy - s * 0.055, s * 0.11, s * 0.11));
         }
-        @Override protected void paintComponent(Graphics g) {
-            Graphics2D g2 = smooth(g);
-            g2.setColor(Color.WHITE); g2.fillOval(0, 0, s, s);
-            g2.setColor(PRIMARY);
-            g2.setStroke(new BasicStroke(s / 18f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{s / 14f, s / 14f}, 0));
-            Path2D path = new Path2D.Float();
-            path.moveTo(s * 0.22, s * 0.80); path.curveTo(s * 0.20, s * 0.52, s * 0.62, s * 0.74, s * 0.60, s * 0.50);
-            g2.draw(path);
-            pin(g2, s * 0.62, s * 0.30, s * 0.15);
-            g2.dispose();
-        }
+        @Override protected void paintComponent(Graphics g) { Graphics2D g2 = smooth(g); draw(g2, s); g2.dispose(); }
     }
-
 
     static class Slides extends JComponent {
         static final String[] T = {"Замаа ол", "Ажлаа хайж ол", "Хамт явж\nтуршиж үз", "Шийд,\nажилдаа ор!"},
@@ -525,7 +621,7 @@ public class CareerExplorer {
                     File f = new File("images/slide" + (i + 1) + ext);
                     if (f.exists()) try { imgs[i] = ImageIO.read(f); } catch (IOException e) { e.printStackTrace(); }
                 }
-            setPreferredSize(new Dimension(100, 200)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 200));
+            setPreferredSize(new Dimension(100, 220)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 220));
             setAlignmentX(Component.LEFT_ALIGNMENT); setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             setToolTipText("Дарж дараагийн зургийг үзнэ");
             addMouseListener(new MouseAdapter() { @Override public void mousePressed(MouseEvent e) {
@@ -536,7 +632,7 @@ public class CareerExplorer {
             super.addNotify();
             timer = new javax.swing.Timer(33, e -> {
                 long now = System.currentTimeMillis();
-                if (!moving && now - lastSwitch > 4500) { moving = true; moveStart = now; }
+                if (!moving && now - lastSwitch > 5000) { moving = true; moveStart = now; }
                 if (moving && now - moveStart >= 700) { cur = next; next = (cur + 1) % 4; moving = false; lastSwitch = now; }
                 if (isShowing()) repaint();
             });
@@ -549,14 +645,14 @@ public class CareerExplorer {
             int w = getWidth(), h = getHeight();
             if (w < 2 || h < 40) return;
             Graphics2D g = smooth(g0);
-            g.clip(new RoundRectangle2D.Double(0, 0, w, h, 24, 24));
+            g.clip(new RoundRectangle2D.Double(0, 0, w, h, 28, 28));
             double e = moving ? ease(Math.min(1, (System.currentTimeMillis() - moveStart) / 700.0)) : 0;
             slide(g, cur, (int) (-e * w), w, h);
             if (moving) slide(g, next, (int) (w - e * w), w, h);
             int act = e > 0.5 ? next : cur;
             for (int i = 0; i < 4; i++) {
-                g.setColor(i == act ? Color.WHITE : new Color(255, 255, 255, 120));
-                g.fillRoundRect(w / 2 - 34 + i * 16 + (i > act ? 10 : 0), h - 18, i == act ? 18 : 8, 8, 8, 8);
+                g.setColor(i == act ? LIME : W(90));
+                g.fillRoundRect(26 + i * 14 + (i > act ? 12 : 0), h - 26, i == act ? 20 : 8, 6, 6, 6);
             }
             g.dispose();
         }
@@ -566,39 +662,104 @@ public class CareerExplorer {
             if (imgs[i] != null) {
                 BufferedImage im = imgs[i]; double sc = Math.max((double) w / im.getWidth(), (double) h / im.getHeight());
                 g.drawImage(im, (int) ((w - im.getWidth() * sc) / 2), (int) ((h - im.getHeight() * sc) / 2), (int) (im.getWidth() * sc), (int) (im.getHeight() * sc), null);
+                g.setPaint(new GradientPaint(0, 0, alpha(INK, 190), Math.min(w, 520), 0, alpha(INK, 0))); g.fillRect(0, 0, w, h);
             } else {
-                Graphics2D sg = (Graphics2D) g.create(); Scene.paint(sg, i, w, h, t); sg.dispose();
+                Color[] cs = {PRIMARY, BLUE, VIOLET, CORAL};
+                g.setPaint(new GradientPaint(0, 0, INK, w, h, mix(INK, cs[i], 0.6f))); g.fillRect(0, 0, w, h);
+                double ax = Math.max(w * 0.5, Math.min(w - 300, 280)), aw = w - ax;
+                glow(g, ax + aw * 0.5, h * 0.5, h * 0.9, alpha(cs[i], 90));
+                hill(g, ax + aw * 0.5, h * 0.5, h * 0.75, 8, t, i * 1.3, 12);
+                art(g, i, ax, aw, h, t);
             }
-            g.setPaint(new GradientPaint(0, 0, new Color(10, 8, 40, 160), w * 0.65f, 0, new Color(10, 8, 40, 0))); g.fillRect(0, 0, w, h);
-            g.setColor(Color.WHITE); g.setFont(font(Font.BOLD, 22f));
-            int y = 52; for (String l : T[i].split("\n")) { g.drawString(l, 22, y); y += 27; }
-            g.setFont(font(Font.PLAIN, 13f)); g.setColor(new Color(255, 255, 255, 230)); y += 4;
-            for (String l : S[i].split("\n")) { g.drawString(l, 22, y); y += 18; }
+            g.setColor(Color.WHITE); g.setFont(font(Font.BOLD, 25f));
+            int y = 58; for (String l : T[i].split("\n")) { g.drawString(l, 26, y); y += 30; }
+            g.setFont(font(Font.PLAIN, 14f)); g.setColor(W(215)); y += 4;
+            for (String l : S[i].split("\n")) { g.drawString(l, 26, y); y += 20; }
             g.dispose();
         }
-    }
-
-    static class SceneBg extends JPanel {
-        javax.swing.Timer timer; final long t0 = System.nanoTime();
-        SceneBg() { setOpaque(true); }
-        @Override public void addNotify() { super.addNotify(); timer = new javax.swing.Timer(40, e -> { if (isShowing()) repaint(); }); timer.start(); }
-        @Override public void removeNotify() { if (timer != null) timer.stop(); super.removeNotify(); }
-        @Override protected void paintComponent(Graphics g) {
-            if (getWidth() < 2 || getHeight() < 40) return;
-            Graphics2D g2 = smooth(g);
-            int sh = Math.min(getHeight(), 440);
-            g2.setColor(new Color(0x312E81)); g2.fillRect(0, 0, getWidth(), getHeight());
-            Graphics2D sg = (Graphics2D) g2.create(); sg.translate(0, getHeight() - sh); sg.clipRect(0, 0, getWidth(), sh);
-            Scene.paint(sg, 0, getWidth(), sh, (System.nanoTime() - t0) / 1e9); sg.dispose();
-            g2.setPaint(new GradientPaint(0, 0, new Color(20, 10, 70, 60), 0, getHeight(), new Color(20, 10, 70, 20))); g2.fillRect(0, 0, getWidth(), getHeight());
-            g2.dispose();
+        /** Слайд бүрийн шинэ зураг (луужин, газрын зураг, зам, шалгах хуудас). */
+        static void art(Graphics2D g, int i, double ax, double aw, int h, double t) {
+            double cx = ax + aw * 0.5, cy = h * 0.5, R = Math.min(aw * 0.36, h * 0.34);
+            switch (i) {
+                case 0: {
+                    g.setColor(W(22)); g.fill(new Ellipse2D.Double(cx - R * 1.25, cy - R * 1.25, R * 2.5, R * 2.5));
+                    g.setColor(W(170)); g.setStroke(new BasicStroke(2f)); g.draw(new Ellipse2D.Double(cx - R, cy - R, 2 * R, 2 * R));
+                    for (int k = 0; k < 36; k++) {
+                        double a = k * Math.PI / 18, l = k % 9 == 0 ? 0.80 : 0.90;
+                        g.setColor(W(k % 9 == 0 ? 220 : 90));
+                        g.draw(new Line2D.Double(cx + R * l * Math.cos(a), cy + R * l * Math.sin(a), cx + R * 0.97 * Math.cos(a), cy + R * 0.97 * Math.sin(a)));
+                    }
+                    g.setFont(font(Font.BOLD, (float) (R * 0.22))); g.setColor(LIME);
+                    FontMetrics fm = g.getFontMetrics(); g.drawString("Х", (float) (cx - fm.stringWidth("Х") / 2.0), (float) (cy - R * 0.52));
+                    Graphics2D n = (Graphics2D) g.create(); n.rotate(0.55 + 0.25 * Math.sin(t * 0.9), cx, cy);
+                    Path2D no = new Path2D.Double(); no.moveTo(cx, cy - R * 0.72); no.lineTo(cx + R * 0.12, cy); no.lineTo(cx - R * 0.12, cy); no.closePath();
+                    Path2D so = new Path2D.Double(); so.moveTo(cx, cy + R * 0.72); so.lineTo(cx + R * 0.12, cy); so.lineTo(cx - R * 0.12, cy); so.closePath();
+                    n.setColor(LIME); n.fill(no); n.setColor(W(200)); n.fill(so); n.dispose();
+                    g.setColor(INK); g.fill(new Ellipse2D.Double(cx - 5, cy - 5, 10, 10));
+                    break;
+                }
+                case 1: {
+                    Graphics2D m = (Graphics2D) g.create(); m.rotate(-0.12, cx, cy);
+                    RoundRectangle2D card = new RoundRectangle2D.Double(cx - R * 1.35, cy - R * 0.9, R * 2.7, R * 1.8, 22, 22);
+                    m.setColor(W(26)); m.fill(card); m.setColor(W(70)); m.setStroke(new BasicStroke(1.5f)); m.draw(card);
+                    m.setClip(card); m.setColor(W(26));
+                    for (double x = card.getX(); x < card.getMaxX(); x += R * 0.3) m.draw(new Line2D.Double(x, card.getY(), x, card.getMaxY()));
+                    for (double y = card.getY(); y < card.getMaxY(); y += R * 0.3) m.draw(new Line2D.Double(card.getX(), y, card.getMaxX(), y));
+                    m.setColor(W(120)); m.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{2, 8}, 0));
+                    m.draw(new CubicCurve2D.Double(cx - R * 1.2, cy + R * 0.5, cx - R * 0.3, cy - R, cx + R * 0.2, cy + R, cx + R * 1.2, cy - R * 0.4));
+                    m.setClip(null);
+                    mapPin(m, cx - R * 0.65, cy + R * 0.05, R * 0.12, LIME);
+                    mapPin(m, cx + R * 0.15, cy - R * 0.2, R * 0.12, CORAL);
+                    mapPin(m, cx + R * 0.85, cy + R * 0.35, R * 0.12, Color.WHITE);
+                    m.dispose();
+                    double lx = cx + R * 0.7 * Math.cos(t * 0.7), ly = cy + R * 0.35 * Math.sin(t * 0.9), lr = R * 0.33;
+                    g.setColor(W(45)); g.fill(new Ellipse2D.Double(lx - lr, ly - lr, 2 * lr, 2 * lr));
+                    g.setColor(Color.WHITE); g.setStroke(new BasicStroke(4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.draw(new Ellipse2D.Double(lx - lr, ly - lr, 2 * lr, 2 * lr)); g.draw(new Line2D.Double(lx + lr * 0.72, ly + lr * 0.72, lx + lr * 1.45, ly + lr * 1.45));
+                    break;
+                }
+                case 2: {
+                    double x0 = ax + aw * 0.08, y0 = h * 0.82, x1 = ax + aw * 0.35, y1 = h * 0.2, x2 = ax + aw * 0.6, y2 = h * 1.0, x3 = ax + aw * 0.86, y3 = h * 0.3;
+                    g.setColor(W(150)); g.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{2, 9}, (float) (1000 - (t * 10) % 1000)));
+                    g.draw(new CubicCurve2D.Double(x0, y0, x1, y1, x2, y2, x3, y3));
+                    g.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.setColor(Color.WHITE); g.draw(new Line2D.Double(x3, y3, x3, y3 - h * 0.22));
+                    Path2D fl = new Path2D.Double(); fl.moveTo(x3, y3 - h * 0.22); fl.lineTo(x3 + h * 0.15, y3 - h * 0.18); fl.lineTo(x3, y3 - h * 0.13); fl.closePath();
+                    g.setColor(LIME); g.fill(fl);
+                    double base = (t * 0.07) % 0.9;
+                    for (int k = 0; k < 2; k++) {
+                        double u = Math.max(0, base - k * 0.07);
+                        Point2D p = cubic(u, x0, y0, x1, y1, x2, y2, x3, y3); double s = h * 0.045, bob = Math.abs(Math.sin(t * 6 + k)) * 3;
+                        g.setColor(k == 0 ? LIME : Color.WHITE);
+                        g.fill(new Ellipse2D.Double(p.getX() - s, p.getY() - s * 4.6 - bob, s * 2, s * 2));
+                        g.fill(new RoundRectangle2D.Double(p.getX() - s * 1.1, p.getY() - s * 2.5 - bob, s * 2.2, s * 2.6, s, s));
+                    }
+                    break;
+                }
+                default: {
+                    RoundRectangle2D card = new RoundRectangle2D.Double(cx - R * 1.1, cy - R * 0.95, R * 2.2, R * 1.9, 20, 20);
+                    g.setColor(new Color(255, 255, 255, 236)); g.fill(card);
+                    int done = (int) ((t * 0.9) % 5);
+                    for (int k = 0; k < 3; k++) {
+                        double ry = card.getY() + R * 0.35 + k * R * 0.55, rx = card.getX() + R * 0.3, cr = R * 0.17;
+                        g.setColor(k < done ? GREEN : new Color(0xE2E8F0)); g.fill(new Ellipse2D.Double(rx - cr, ry - cr, 2 * cr, 2 * cr));
+                        if (k < done) new Ico("check", (int) (cr * 1.4), Color.WHITE).paintIcon(null, g, (int) (rx - cr * 0.7), (int) (ry - cr * 0.7));
+                        g.setColor(new Color(0xCBD5E1)); g.fill(new RoundRectangle2D.Double(rx + cr * 1.8, ry - R * 0.05, R * (k == 1 ? 1.0 : 1.3), R * 0.1, 6, 6));
+                    }
+                    Color[] conf = {LIME, CORAL, Color.WHITE, PRIMARY};
+                    for (int k = 0; k < 22; k++) {
+                        double x = ax + ((k * 53.0) % Math.max(1, aw)), y = ((t * 50 + k * 37) % (h + 20)) - 10;
+                        g.setColor(conf[k % 4]); g.fill(new RoundRectangle2D.Double(x, y, 7, 7, 3, 3));
+                    }
+                }
+            }
         }
     }
 
     /* ───────────── Үндсэн компонентууд ───────────── */
     static class Bar extends JComponent {
         final String name; final int pct; double shown = 1; javax.swing.Timer timer;
-        Bar(String n, int p) { name = n; pct = p; setPreferredSize(new Dimension(100, 38)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 38)); setAlignmentX(Component.LEFT_ALIGNMENT); }
+        Bar(String n, int p) { name = n; pct = p; setPreferredSize(new Dimension(100, 40)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 40)); setAlignmentX(Component.LEFT_ALIGNMENT); }
         @Override public void addNotify() {
             super.addNotify(); shown = 0;
             timer = new javax.swing.Timer(25, e -> { shown += 0.035; if (shown >= 1) { shown = 1; timer.stop(); } repaint(); });
@@ -608,11 +769,31 @@ public class CareerExplorer {
         @Override protected void paintComponent(Graphics g) {
             Graphics2D g2 = smooth(g);
             g2.setFont(font(Font.PLAIN, 13f)); g2.setColor(TEXT); g2.drawString(name, 0, 14);
-            String ps = pct + "%"; g2.setColor(MUTED); g2.drawString(ps, getWidth() - g2.getFontMetrics().stringWidth(ps), 14);
-            g2.setColor(LINE); g2.fill(new RoundRectangle2D.Double(0, 22, getWidth(), 8, 8, 8));
+            String ps = pct + "%"; g2.setFont(font(Font.BOLD, 12.5f)); g2.setColor(pct == 100 ? GREEN : MUTED);
+            g2.drawString(ps, getWidth() - g2.getFontMetrics().stringWidth(ps), 14);
+            g2.setColor(LINE); g2.fill(new RoundRectangle2D.Double(0, 23, getWidth(), 8, 8, 8));
             double ez = 1 - Math.pow(1 - shown, 3);
-            g2.setPaint(new GradientPaint(0, 0, pct == 100 ? GREEN : ACCENT, Math.max(1, getWidth()), 0, pct == 100 ? new Color(0x34D399) : PINK));
-            g2.fill(new RoundRectangle2D.Double(0, 22, getWidth() * pct / 100.0 * ez, 8, 8, 8));
+            g2.setPaint(new GradientPaint(0, 0, PRIMARY, Math.max(1, getWidth()), 0, pct == 100 ? GREEN : mix(PRIMARY, LIME, 0.6f)));
+            g2.fill(new RoundRectangle2D.Double(0, 23, getWidth() * pct / 100.0 * ez, 8, 8, 8));
+            g2.dispose();
+        }
+    }
+
+    /** Хэвтээ давхар зурвас + тайлбар (админ самбарын харьцаа). */
+    static class Ratio extends JComponent {
+        final int[] v; final Color[] c; final String[] n;
+        Ratio(int[] v, Color[] c, String[] n) { this.v = v; this.c = c; this.n = n; setPreferredSize(new Dimension(100, 58)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 58)); setAlignmentX(Component.LEFT_ALIGNMENT); }
+        @Override protected void paintComponent(Graphics g) {
+            Graphics2D g2 = smooth(g); int w = getWidth(), tot = 0; for (int x : v) tot += x;
+            g2.setClip(new RoundRectangle2D.Double(0, 0, w, 14, 14, 14));
+            g2.setColor(LINE); g2.fillRect(0, 0, w, 14);
+            double x = 0; for (int i = 0; i < v.length; i++) { double ww = tot == 0 ? 0 : w * (double) v[i] / tot; g2.setColor(c[i]); g2.fill(new Rectangle2D.Double(x, 0, ww + 1, 14)); x += ww; }
+            g2.setClip(null); g2.setFont(font(Font.PLAIN, 12.5f)); int lx = 0;
+            for (int i = 0; i < v.length; i++) {
+                String s = n[i] + "  " + v[i] + (tot > 0 ? " (" + Math.round(100.0 * v[i] / tot) + "%)" : "");
+                g2.setColor(c[i]); g2.fill(new Ellipse2D.Double(lx, 33, 10, 10));
+                g2.setColor(MUTED); g2.drawString(s, lx + 16, 43); lx += 16 + g2.getFontMetrics().stringWidth(s) + 22;
+            }
             g2.dispose();
         }
     }
@@ -626,9 +807,11 @@ public class CareerExplorer {
         }
         @Override protected void paintComponent(Graphics g) {
             Graphics2D g2 = smooth(g);
-            g2.setColor(isSelected() ? GREEN : dark ? new Color(0x4A4F7C) : new Color(0xC9CCE0)); g2.fillRoundRect(1, 2, 46, 24, 24, 24);
-            g2.setColor(Color.WHITE); g2.fillOval(isSelected() ? 25 : 3, 4, 20, 20);
-            if (isFocusOwner()) { g2.setColor(ACCENT); g2.drawRoundRect(0, 1, 47, 25, 25, 25); }
+            Color track = isSelected() ? PRIMARY : dark ? new Color(0x2C3A55) : new Color(0xD9D5CB);
+            if (!isEnabled()) track = alpha(track, 120);
+            g2.setColor(track); g2.fillRoundRect(1, 2, 46, 24, 24, 24);
+            g2.setColor(isEnabled() ? Color.WHITE : W(170)); g2.fillOval(isSelected() ? 25 : 3, 4, 20, 20);
+            if (isFocusOwner()) { g2.setColor(alpha(PRIMARY, 120)); g2.setStroke(new BasicStroke(2f)); g2.drawRoundRect(0, 1, 47, 25, 25, 25); }
             g2.dispose();
         }
     }
@@ -641,41 +824,77 @@ public class CareerExplorer {
             setFont(font(Font.BOLD, 14f));
             setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false); setRolloverEnabled(true);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            setBorder(new EmptyBorder(12, 18, 12, 18));
+            setBorder(new EmptyBorder(13, 18, 13, 18)); setIconTextGap(8);
             setAlignmentX(Component.LEFT_ALIGNMENT);
             if (r != null) addActionListener(e -> r.run());
         }
-        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        @Override public Dimension getMaximumSize() { return isMaximumSizeSet() ? super.getMaximumSize() : new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
         RoundButton style(Color bg, Color fg) { this.bg = bg; this.fg = fg; repaint(); return this; }
         RoundButton ghost() { outline = LINE; return style(SURFACE, TEXT); }
+        RoundButton icon(String kind) { setIcon(new Ico(kind, 18, fg)); return this; }
+        RoundButton compact() { setMaximumSize(getPreferredSize()); return this; }
         @Override protected void paintComponent(Graphics g) {
             Graphics2D g2 = smooth(g);
-            Color c = getModel().isPressed() ? shade(bg, 0.84f) : getModel().isRollover() ? shade(bg, 0.93f) : bg;
-            g2.setColor(c); g2.fillRoundRect(0, 0, getWidth(), getHeight(), 18, 18);
-            if (outline != null) { g2.setColor(outline); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18); }
+            boolean light = bg.equals(SURFACE) || bg.equals(FIELD) || bg.equals(BG) || bg.getAlpha() < 255;
+            Color hover = light ? (bg.equals(SURFACE) ? FIELD : SOFT) : shade(bg, 0.9f);
+            Color c = !isEnabled() ? bg : getModel().isPressed() ? (light ? SOFT : shade(bg, 0.82f)) : getModel().isRollover() ? hover : bg;
+            g2.setColor(c); g2.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+            if (outline != null) { g2.setColor(outline); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14); }
             if (isFocusOwner()) {
-                g2.setColor(bg.equals(SURFACE) ? PRIMARY : new Color(255, 255, 255, 200)); g2.setStroke(new BasicStroke(1.5f));
-                g2.drawRoundRect(3, 3, getWidth() - 7, getHeight() - 7, 13, 13);
+                g2.setColor(light ? PRIMARY : W(210)); g2.setStroke(new BasicStroke(1.5f));
+                g2.drawRoundRect(3, 3, getWidth() - 7, getHeight() - 7, 10, 10);
             }
             g2.dispose();
-            if (!fg.equals(getForeground())) setForeground(fg);
+            if (getIcon() instanceof Ico) ((Ico) getIcon()).color = fg;
+            super.paintComponent(g);
+        }
+        @Override public Color getForeground() { return fg == null ? super.getForeground() : fg; }
+    }
+
+    /** Жижиг дугуй дүрстэй товч. */
+    static class IconBtn extends JButton {
+        Color hover;
+        IconBtn(String kind, int size, Color c, String tip, Runnable r) {
+            super(new Ico(kind, size, c)); setToolTipText(tip);
+            setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false); setRolloverEnabled(true);
+            setBorder(new EmptyBorder(8, 8, 8, 8)); setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            getAccessibleContext().setAccessibleName(tip);
+            addActionListener(e -> r.run());
+        }
+        IconBtn hover(Color c) { hover = c; return this; }
+        @Override public Dimension getMaximumSize() { return getPreferredSize(); }
+        @Override protected void paintComponent(Graphics g) {
+            if (getModel().isRollover() || isFocusOwner()) {
+                Graphics2D g2 = smooth(g); g2.setColor(hover != null ? hover : FIELD); g2.fillOval(0, 0, getWidth() - 1, getHeight() - 1); g2.dispose();
+            }
             super.paintComponent(g);
         }
     }
 
     static class Card extends JPanel {
         Color fill;
-        Card() { setOpaque(false); setBorder(new EmptyBorder(14, 16, 16, 18)); setAlignmentX(Component.LEFT_ALIGNMENT); }
+        Card() { setOpaque(false); setBorder(new EmptyBorder(18, 18, 20, 18)); setAlignmentX(Component.LEFT_ALIGNMENT); }
         @Override protected void paintComponent(Graphics g) {
-            Graphics2D g2 = smooth(g);
-            g2.setColor(new Color(30, 20, 90, dark ? 60 : 18)); g2.fillRoundRect(1, 3, getWidth() - 2, getHeight() - 3, 22, 22);
-            g2.setColor(fill != null ? fill : SURFACE); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 3, 22, 22);
-            g2.setColor(LINE); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 3, 22, 22);
+            Graphics2D g2 = smooth(g); int w = getWidth(), h = getHeight();
+            g2.setColor(new Color(14, 27, 51, dark ? 80 : 14)); g2.fillRoundRect(0, 3, w, h - 3, 22, 22);
+            g2.setColor(fill != null ? fill : SURFACE); g2.fillRoundRect(0, 0, w - 1, h - 3, 22, 22);
+            g2.setColor(LINE); g2.drawRoundRect(0, 0, w - 1, h - 3, 22, 22);
             g2.dispose();
         }
         @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
     }
 
+    /** Шилэн (хагас тунгалаг) самбар — бэх өнгийн дэвсгэр дээр. */
+    static class Glass extends JPanel {
+        Glass(LayoutManager l) { super(l); setOpaque(false); setAlignmentX(Component.LEFT_ALIGNMENT); }
+        @Override protected void paintComponent(Graphics g) {
+            Graphics2D g2 = smooth(g); g2.setColor(W(18)); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            g2.setColor(W(30)); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18); g2.dispose();
+        }
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+    }
+
+    /** Булангаа дугуйруулсан дөрвөлжин хөрөг (зураг эсвэл эхний үсэг). */
     static class Avatar extends JComponent {
         transient BufferedImage img; final String init; final int s; final Color color;
         Avatar(String photo, String name, int size, Color color) {
@@ -689,17 +908,49 @@ public class CareerExplorer {
             Graphics2D g2 = smooth(g);
             g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g2.translate(0, (getHeight() - s) / 2);
-            Ellipse2D circle = new Ellipse2D.Double(0, 0, s, s);
-            g2.setPaint(new GradientPaint(0, 0, color, s, s, shade(color, 0.75f))); g2.fill(circle);
+            RoundRectangle2D shape = new RoundRectangle2D.Double(0, 0, s, s, s * 0.42, s * 0.42);
+            g2.setPaint(new GradientPaint(0, 0, mix(color, Color.WHITE, 0.12f), s, s, shade(color, 0.78f))); g2.fill(shape);
             if (img != null) {
-                g2.clip(circle);
+                g2.clip(shape);
                 int side = Math.min(img.getWidth(), img.getHeight());
                 g2.drawImage(img, 0, 0, s, s, (img.getWidth() - side) / 2, (img.getHeight() - side) / 2, (img.getWidth() + side) / 2, (img.getHeight() + side) / 2, null);
             } else {
-                g2.setColor(Color.WHITE); g2.setFont(font(Font.BOLD, s * 0.45f));
+                g2.setColor(Color.WHITE); g2.setFont(font(Font.BOLD, s * 0.42f));
                 FontMetrics fm = g2.getFontMetrics();
                 g2.drawString(init, (s - fm.stringWidth(init)) / 2, (s + fm.getAscent() - fm.getDescent()) / 2);
             }
+            g2.dispose();
+        }
+    }
+
+    /** Өнгөт дэвсгэртэй дүрс. */
+    static class IconTile extends JComponent {
+        final String kind; final int s; final Color bg, fg; final boolean circle;
+        IconTile(String kind, int s, Color bg, Color fg, boolean circle) {
+            this.kind = kind; this.s = s; this.bg = bg; this.fg = fg; this.circle = circle;
+            Dimension d = new Dimension(s, s); setPreferredSize(d); setMinimumSize(d); setMaximumSize(d); setAlignmentX(Component.LEFT_ALIGNMENT);
+        }
+        @Override protected void paintComponent(Graphics g) {
+            Graphics2D g2 = smooth(g); g2.translate(0, (getHeight() - s) / 2);
+            g2.setColor(bg);
+            if (circle) g2.fillOval(0, 0, s, s); else g2.fillRoundRect(0, 0, s, s, s * 2 / 5, s * 2 / 5);
+            int is = (int) (s * 0.52); new Ico(kind, is, fg).paintIcon(this, g2, (s - is) / 2, (s - is) / 2);
+            g2.dispose();
+        }
+    }
+
+    /** Дугуй дотор тоо. top==true бол дээд талдаа тулна. */
+    static class Badge extends JComponent {
+        final String t; final int s; final Color bg, fg; final boolean top;
+        Badge(String t, int s, Color bg, Color fg, boolean top) {
+            this.t = t; this.s = s; this.bg = bg; this.fg = fg; this.top = top;
+            Dimension d = new Dimension(s, s); setPreferredSize(d); setMinimumSize(d); setMaximumSize(d);
+        }
+        @Override protected void paintComponent(Graphics g) {
+            Graphics2D g2 = smooth(g); g2.translate(0, top ? 0 : (getHeight() - s) / 2);
+            g2.setColor(bg); g2.fillRoundRect(0, 0, s, s, s * 2 / 5, s * 2 / 5);
+            g2.setColor(fg); g2.setFont(font(Font.BOLD, s * 0.46f)); FontMetrics fm = g2.getFontMetrics();
+            g2.drawString(t, (s - fm.stringWidth(t)) / 2, (s + fm.getAscent() - fm.getDescent()) / 2);
             g2.dispose();
         }
     }
@@ -709,7 +960,6 @@ public class CareerExplorer {
         private int lastWidth = -1;
         Wrap(String text, float size, int style, Color c) {
             super();
-            // Курсор хуудсыг өөрөө доош гүйлгэхээс сэргийлнэ
             ((javax.swing.text.DefaultCaret) getCaret()).setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
             setText(text); setLineWrap(true); setWrapStyleWord(true); setEditable(false); setFocusable(false); setOpaque(false);
             setFont(font(style, size)); setForeground(c); setBorder(null); setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -723,7 +973,7 @@ public class CareerExplorer {
         }
     }
 
-    /** Гүйлгэх хэсэг: агуулга цонхны өргөнөөс хэзээ ч хэтрэхгүй (тасрахгүй). */
+    /** Гүйлгэх хэсэг: агуулга цонхны өргөнөөс хэзээ ч хэтрэхгүй. */
     static class Page extends JPanel implements Scrollable {
         boolean fillHeight;
         Page() { setOpaque(false); }
@@ -740,10 +990,10 @@ public class CareerExplorer {
         @Override protected JButton createDecreaseButton(int o) { return none(); }
         @Override protected JButton createIncreaseButton(int o) { return none(); }
         static JButton none() { JButton b = new JButton(); b.setPreferredSize(new Dimension(0, 0)); return b; }
-        @Override protected void paintTrack(Graphics g, JComponent c, Rectangle r) { g.setColor(BG); g.fillRect(r.x, r.y, r.width, r.height); }
+        @Override protected void paintTrack(Graphics g, JComponent c, Rectangle r) { }
         @Override protected void paintThumb(Graphics g, JComponent c, Rectangle r) {
-            Graphics2D g2 = smooth(g); g2.setColor(dark ? new Color(0x454A78) : new Color(0xC4C6E0));
-            g2.fillRoundRect(r.x + 1, r.y + 2, r.width - 2, r.height - 4, 8, 8); g2.dispose();
+            Graphics2D g2 = smooth(g); g2.setColor(dark ? new Color(0x34425E) : new Color(0xCFCAC0));
+            g2.fillRoundRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, 8, 8); g2.dispose();
         }
     }
 
@@ -760,7 +1010,7 @@ public class CareerExplorer {
         @Override protected void paintComponent(Graphics g) {
             super.paintComponent(g);
             if (getDocument().getLength() == 0) {
-                Graphics2D g2 = smooth(g); g2.setFont(getFont()); g2.setColor(new Color(MUTED.getRed(), MUTED.getGreen(), MUTED.getBlue(), 165));
+                Graphics2D g2 = smooth(g); g2.setFont(getFont()); g2.setColor(alpha(MUTED, 160));
                 FontMetrics fm = g2.getFontMetrics();
                 g2.drawString(hint, getInsets().left + 1, (getHeight() + fm.getAscent() - fm.getDescent()) / 2); g2.dispose();
             }
@@ -774,16 +1024,17 @@ public class CareerExplorer {
         Field(String title, String hint, String value, boolean secret, String icon) {
             setLayout(new BoxLayout(this, BoxLayout.Y_AXIS)); setOpaque(false); setAlignmentX(Component.LEFT_ALIGNMENT);
             in = new TField(hint, secret); in.setText(value == null ? "" : value);
-            box = new JPanel(new BorderLayout(8, 0)) {
+            box = new JPanel(new BorderLayout(10, 0)) {
                 @Override protected void paintComponent(Graphics g) {
                     Graphics2D g2 = smooth(g); boolean f = in.isFocusOwner();
-                    g2.setColor(FIELD); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 16, 16);
-                    g2.setColor(bad ? RED : f ? PRIMARY : LINE); g2.setStroke(new BasicStroke(bad || f ? 1.8f : 1f));
-                    g2.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 16, 16); g2.dispose();
+                    g2.setColor(f ? SURFACE : FIELD); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14);
+                    if (f && !bad) { g2.setColor(alpha(PRIMARY, 45)); g2.setStroke(new BasicStroke(4f)); g2.drawRoundRect(2, 2, getWidth() - 5, getHeight() - 5, 14, 14); }
+                    g2.setColor(bad ? RED : f ? PRIMARY : LINE); g2.setStroke(new BasicStroke(bad || f ? 1.6f : 1f));
+                    g2.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 14, 14); g2.dispose();
                 }
             };
-            box.setOpaque(false); box.setBorder(new EmptyBorder(0, 13, 0, 8)); box.setAlignmentX(Component.LEFT_ALIGNMENT);
-            box.setPreferredSize(new Dimension(100, 44)); box.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+            box.setOpaque(false); box.setBorder(new EmptyBorder(0, 14, 0, 8)); box.setAlignmentX(Component.LEFT_ALIGNMENT);
+            box.setPreferredSize(new Dimension(100, 48)); box.setMaximumSize(new Dimension(Integer.MAX_VALUE, 48));
             if (icon != null) box.add(new JLabel(new Ico(icon, 18, MUTED)), BorderLayout.WEST);
             box.add(in, BorderLayout.CENTER);
             if (secret) {
@@ -797,6 +1048,8 @@ public class CareerExplorer {
                 });
                 box.add(eye, BorderLayout.EAST);
             }
+            box.setCursor(Cursor.getPredefinedCursor(Cursor.TEXT_CURSOR));
+            box.addMouseListener(new MouseAdapter() { @Override public void mousePressed(MouseEvent e) { in.requestFocusInWindow(); } });
             in.addFocusListener(new FocusAdapter() {
                 @Override public void focusGained(FocusEvent e) { box.repaint(); }
                 @Override public void focusLost(FocusEvent e) { box.repaint(); }
@@ -804,7 +1057,7 @@ public class CareerExplorer {
             onChange(in, this::clearError);
             err = label(" ", 12f, Font.PLAIN, RED); err.setVisible(false);
             JLabel t = label(title, 12.5f, Font.BOLD, MUTED); t.setLabelFor(in);
-            add(t); add(gap(5)); add(box); add(gap(2)); add(err); add(gap(10));
+            add(t); add(gap(6)); add(box); add(gap(3)); add(err); add(gap(12));
         }
         @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
         String text() { return in.value().trim(); }
@@ -850,7 +1103,6 @@ public class CareerExplorer {
     /* ───────────── UI туслах функцууд ───────────── */
     static JFrame frame;
     static final JPanel root = new JPanel(new BorderLayout());
-    static final Color[] PALETTE = {PRIMARY, ACCENT, GREEN, PINK, GRAD2};
 
     static JLabel label(String t, float size, int style, Color c) {
         JLabel l = new JLabel();
@@ -862,8 +1114,13 @@ public class CareerExplorer {
         JPanel p = new JPanel(); p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS)); p.setOpaque(false);
         p.setAlignmentX(Component.LEFT_ALIGNMENT); return p;
     }
+    static JPanel hbox() {
+        JPanel p = new JPanel() { @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); } };
+        p.setLayout(new BoxLayout(p, BoxLayout.X_AXIS)); p.setOpaque(false); p.setAlignmentX(Component.LEFT_ALIGNMENT); return p;
+    }
     static Card column() { Card c = new Card(); c.setLayout(new BoxLayout(c, BoxLayout.Y_AXIS)); return c; }
     static Component gap(int h) { return Box.createRigidArea(new Dimension(0, h)); }
+    static Component hgap(int w) { return Box.createRigidArea(new Dimension(w, 0)); }
     static JPanel line() {
         JPanel p = new JPanel(); p.setBackground(LINE); p.setAlignmentX(Component.LEFT_ALIGNMENT);
         p.setPreferredSize(new Dimension(10, 1)); p.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1)); return p;
@@ -875,26 +1132,57 @@ public class CareerExplorer {
         p.setOpaque(false); p.setAlignmentX(Component.LEFT_ALIGNMENT); p.add(c); return p;
     }
     static JPanel grid(int cols, JComponent... cs) {
-        JPanel p = new JPanel(new GridLayout(1, cols, 8, 0)) {
+        JPanel p = new JPanel(new GridLayout(1, cols, 10, 0)) {
             @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
         };
         p.setOpaque(false); p.setAlignmentX(Component.LEFT_ALIGNMENT); for (JComponent c : cs) p.add(c); return p;
     }
+    /** Босоо тэнхлэгээр дунд нь байрлуулж, өргөнөөр дүүргэнэ. */
+    static JPanel vmid(JComponent c) {
+        JPanel w = new JPanel(new GridBagLayout()); w.setOpaque(false);
+        GridBagConstraints gc = new GridBagConstraints(); gc.weightx = 1; gc.fill = GridBagConstraints.HORIZONTAL; w.add(c, gc); return w;
+    }
+    /** Зүүн (агуулга) + баруун (жижиг элемент) мөр. */
+    static JPanel split(JComponent left, JComponent right) {
+        JPanel p = new JPanel(new BorderLayout(12, 0)) {
+            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        };
+        p.setOpaque(false); p.setAlignmentX(Component.LEFT_ALIGNMENT);
+        p.add(left, BorderLayout.CENTER);
+        if (right != null) { JPanel r = new JPanel(new GridBagLayout()); r.setOpaque(false); r.add(right); p.add(r, BorderLayout.EAST); }
+        return p;
+    }
+    /** Дүрс + агуулга + баруун элементтэй мөр. */
+    static JPanel row(JComponent lead, JComponent body, JComponent trail) {
+        JPanel r = new JPanel(new BorderLayout(14, 0)) {
+            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        };
+        r.setOpaque(false); r.setAlignmentX(Component.LEFT_ALIGNMENT);
+        if (lead != null) r.add(lead, BorderLayout.WEST);
+        r.add(vmid(body), BorderLayout.CENTER);
+        if (trail != null) { JPanel t = new JPanel(new GridBagLayout()); t.setOpaque(false); t.add(trail); r.add(t, BorderLayout.EAST); }
+        return r;
+    }
+    static JPanel textPair(String title, String sub) {
+        JPanel tx = vbox(); tx.add(label(title, 14.5f, Font.BOLD, TEXT));
+        if (sub != null) { tx.add(gap(2)); tx.add(new Wrap(sub, 12.5f, Font.PLAIN, MUTED)); }
+        return tx;
+    }
     static RoundButton button(String t, Color bg, Runnable r) { return new RoundButton(t, bg, r); }
     static RoundButton small(String t, Color bg, Runnable r) {
-        RoundButton b = button(t, bg, r); b.setFont(font(Font.BOLD, 12f)); b.setBorder(new EmptyBorder(8, 10, 8, 10)); return b;
+        RoundButton b = button(t, bg, r); b.setFont(font(Font.BOLD, 12.5f)); b.setBorder(new EmptyBorder(9, 12, 9, 12)); b.setIconTextGap(6); return b;
     }
     static JScrollPane scroll(Page c) {
         JScrollPane s = new JScrollPane(c); s.setBorder(null);
         s.setOpaque(false); s.getViewport().setOpaque(true); s.getViewport().setBackground(BG);
         s.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        JScrollBar v = s.getVerticalScrollBar(); v.setUI(new SlimBar()); v.setUnitIncrement(18); v.setPreferredSize(new Dimension(8, 0));
+        JScrollBar v = s.getVerticalScrollBar(); v.setUI(new SlimBar()); v.setUnitIncrement(18); v.setPreferredSize(new Dimension(10, 0)); v.setOpaque(false);
         return s;
     }
-    /** Дээрээс доош байрласан, гүйлгэдэг хуудас. */
-    static JScrollPane page(JComponent content, int top, int side) {
-        Page p = new Page(); p.setLayout(new BorderLayout()); p.setBorder(new EmptyBorder(top, side, top, side));
-        p.add(content, BorderLayout.NORTH); return scroll(p);
+    /** Гүйлгэдэг хуудас. Агуулгын өргөн max-аас хэтрэхгүй, дунд нь байрлана. */
+    static JScrollPane page(JComponent content, int top, int side, int max) {
+        Page p = new Page(); p.setLayout(new BorderLayout()); p.setBorder(new EmptyBorder(top, side, top + 8, side));
+        p.add(new Center(content, max), BorderLayout.NORTH); return scroll(p);
     }
     static JPanel screen(Component top, Component center, Component bottom) {
         JPanel s = new JPanel(new BorderLayout()); s.setBackground(BG);
@@ -903,18 +1191,22 @@ public class CareerExplorer {
         if (bottom != null) s.add(bottom, BorderLayout.SOUTH);
         return s;
     }
-    static JPanel header(String title, Runnable back) {
-        Gradient h = new Gradient(); h.setLayout(new BoxLayout(h, BoxLayout.X_AXIS));
-        h.setBorder(new EmptyBorder(16, 20, 16, 20));
-        if (back != null) {
-            JButton b = new JButton(new Ico("back", 24, Color.WHITE)); b.setToolTipText("Буцах");
-            b.setContentAreaFilled(false); b.setBorder(new EmptyBorder(6, 0, 6, 8)); b.setFocusPainted(false);
-            b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); b.addActionListener(e -> back.run()); h.add(b);
-        }
-        h.add(new Logo(36)); h.add(Box.createHorizontalStrut(12));
-        h.add(label(title, 20f, Font.BOLD, Color.WHITE));
-        h.add(Box.createHorizontalGlue());
-        if (DEV_MODE) h.add(chip("BETA", ACCENT, Color.WHITE));
+    /** Дээд мөр: буцах товч, лого, гарчиг, баруун талын нэмэлтүүд. */
+    static JPanel appBar(String title, Runnable back, JComponent... right) {
+        JPanel h = new JPanel() {
+            @Override protected void paintComponent(Graphics g) {
+                g.setColor(SURFACE); g.fillRect(0, 0, getWidth(), getHeight());
+                g.setColor(LINE); g.fillRect(0, getHeight() - 1, getWidth(), 1);
+            }
+        };
+        h.setLayout(new BoxLayout(h, BoxLayout.X_AXIS));
+        h.setBorder(new EmptyBorder(12, back != null ? 10 : 20, 12, 20));
+        if (back != null) { h.add(new IconBtn("back", 22, TEXT, "Буцах", back)); h.add(hgap(4)); }
+        h.add(new Logo(34)); h.add(hgap(12));
+        h.add(label(title, 17f, Font.BOLD, TEXT));
+        h.add(Box.createHorizontalGlue()); h.add(hgap(10));
+        if (DEV_MODE) h.add(chip("BETA", INK, LIME));
+        for (JComponent c : right) { h.add(hgap(10)); h.add(c); }
         return h;
     }
     static JLabel chip(String t, Color bg, Color fg) {
@@ -923,41 +1215,101 @@ public class CareerExplorer {
                 Graphics2D g2 = smooth(g); g2.setColor(bg); g2.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight()); g2.dispose();
                 super.paintComponent(g);
             }
+            @Override public Dimension getMaximumSize() { return getPreferredSize(); }
         };
-        l.setFont(font(Font.BOLD, 11f)); l.setForeground(fg); l.setBorder(new EmptyBorder(4, 10, 4, 10));
+        l.putClientProperty("html.disable", Boolean.TRUE);
+        l.setFont(font(Font.BOLD, 11f)); l.setForeground(fg); l.setBorder(new EmptyBorder(4, 10, 4, 10)); l.setIconTextGap(5);
         l.setAlignmentX(Component.LEFT_ALIGNMENT); return l;
+    }
+    static JLabel heading(String t) { return label(t, 19f, Font.BOLD, TEXT); }
+    static JLabel caption(String t) { return label(t.toUpperCase(), 11.5f, Font.BOLD, MUTED); }
+    static JPanel pageTitle(String title, String sub) {
+        JPanel p = vbox(); p.add(label(title, 28f, Font.BOLD, TEXT));
+        if (sub != null) { p.add(gap(4)); p.add(new Wrap(sub, 14f, Font.PLAIN, MUTED)); }
+        return p;
+    }
+    /** Дүрс + гарчиг + утга бүхий мэдээллийн мөр. */
+    static void infoRow(JPanel c, String icon, String k, String v) {
+        JPanel tx = vbox(); tx.add(label(k, 12f, Font.PLAIN, MUTED)); tx.add(gap(2));
+        tx.add(new Wrap(v == null || v.isEmpty() ? "—" : v, 15f, Font.BOLD, TEXT));
+        c.add(row(new IconTile(icon, 40, SOFT, ON_SOFT, false), tx, null)); c.add(gap(14));
+    }
+    static JPanel emptyState(String icon, String text) {
+        Card c = column(); c.setBorder(new EmptyBorder(30, 20, 32, 20));
+        c.add(centered(new IconTile(icon, 56, SOFT, ON_SOFT, false))); c.add(gap(14));
+        c.add(new Center(new Wrap(text, 14f, Font.PLAIN, MUTED), 320));
+        return c;
+    }
+
+    /** Чагтлах нүдний дүрс. */
+    static Icon checkIcon(boolean on) {
+        return new Icon() {
+            @Override public int getIconWidth() { return 22; }
+            @Override public int getIconHeight() { return 22; }
+            @Override public void paintIcon(Component c, Graphics g0, int x, int y) {
+                Graphics2D g = smooth(g0); g.translate(x, y);
+                if (on) { g.setColor(PRIMARY); g.fillRoundRect(1, 1, 20, 20, 8, 8); new Ico("check", 16, Color.WHITE).paintIcon(c, g, 3, 3); }
+                else { g.setColor(FIELD); g.fillRoundRect(1, 1, 20, 20, 8, 8); g.setColor(MUTED); g.setStroke(new BasicStroke(1.5f)); g.drawRoundRect(1, 1, 20, 20, 8, 8); }
+                g.dispose();
+            }
+        };
+    }
+    static JCheckBox checkBox(String text) {
+        JCheckBox cb = new JCheckBox(text); cb.setOpaque(false); cb.setFont(font(Font.BOLD, 14f));
+        cb.setForeground(TEXT); cb.setAlignmentX(Component.LEFT_ALIGNMENT); cb.setFocusPainted(false); cb.setIconTextGap(12);
+        cb.setIcon(checkIcon(false)); cb.setSelectedIcon(checkIcon(true)); cb.setRolloverIcon(checkIcon(false)); cb.setRolloverSelectedIcon(checkIcon(true));
+        cb.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        return cb;
     }
 
     /* ───────────── Харилцах цонх, мэдэгдэл ───────────── */
-    /** Өөрийн загвартай цонх. ok дарвал true. cancel == null бол ганц товчтой. */
+    /** Дэлгэцийг бүдгэрүүлж, дугуй булантай цонх нээнэ. ok дарвал true. cancel == null бол ганц товчтой. */
     static boolean dialog(String title, JComponent body, String ok, Color okColor, String cancel) {
         JDialog d = new JDialog(frame, title, true);
+        d.setUndecorated(true);
+        boolean clear = frame.getGraphicsConfiguration().getDevice().isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
         boolean[] result = {false};
-        JPanel p = vbox(); p.setOpaque(true); p.setBackground(SURFACE); p.setBorder(new EmptyBorder(20, 22, 18, 22));
-        p.add(body); p.add(gap(18));
+        JPanel p = new JPanel() {
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D g2 = smooth(g);
+                if (!clear) { g2.setColor(SURFACE); g2.fillRect(0, 0, getWidth(), getHeight()); }
+                g2.setColor(SURFACE); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 24, 24);
+                g2.setColor(LINE); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 24, 24); g2.dispose();
+            }
+        };
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS)); p.setOpaque(!clear); p.setBorder(new EmptyBorder(24, 24, 22, 24));
+        p.add(body); p.add(gap(22));
         RoundButton yes = button(ok, okColor, () -> { result[0] = true; d.dispose(); });
         RoundButton no = null;
         if (cancel != null) { no = button(cancel, SURFACE, d::dispose).ghost(); p.add(grid(2, no, yes)); }
         else p.add(grid(1, yes));
         d.setContentPane(p);
+        if (clear) d.setBackground(new Color(0, 0, 0, 0));
         // Аюултай үйлдэл дээр Enter санамсаргүй батлахаас сэргийлнэ
         RoundButton def = no != null && okColor.equals(RED) ? no : yes;
         d.getRootPane().setDefaultButton(def);
+        if (clear) d.getRootPane().setOpaque(false); else d.getRootPane().setBackground(SURFACE);
         d.getRootPane().registerKeyboardAction(e -> d.dispose(), KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
         d.addWindowListener(new WindowAdapter() { @Override public void windowOpened(WindowEvent e) { def.requestFocusInWindow(); } });
-        d.pack();
-        int w = 370;
+        int w = 400;
         p.setSize(w, 1000); layoutTree(p); layoutTree(p);
-        d.pack();
-        d.setSize(w + d.getInsets().left + d.getInsets().right, p.getPreferredSize().height + d.getInsets().top + d.getInsets().bottom);
-        d.setResizable(false); d.setLocationRelativeTo(frame); d.setVisible(true);
+        d.setSize(w, p.getPreferredSize().height);
+        d.setLocationRelativeTo(frame);
+        JComponent dim = new JComponent() {
+            @Override protected void paintComponent(Graphics g) { g.setColor(new Color(6, 10, 22, 130)); g.fillRect(0, 0, getWidth(), getHeight()); }
+        };
+        dim.addMouseListener(new MouseAdapter() { });
+        Component oldGlass = frame.getGlassPane();
+        frame.setGlassPane(dim); dim.setVisible(true);
+        try { d.setVisible(true); }
+        finally { dim.setVisible(false); frame.setGlassPane(oldGlass); }
         return result[0];
     }
     static void layoutTree(Component c) {
         if (c instanceof Container) { ((Container) c).doLayout(); for (Component k : ((Container) c).getComponents()) layoutTree(k); }
     }
     static JPanel message(String title, String text) {
-        JPanel p = vbox(); p.add(label(title, 17f, Font.BOLD, TEXT)); p.add(gap(8)); p.add(new Wrap(text, 14f, Font.PLAIN, MUTED)); return p;
+        JPanel p = vbox(); p.add(label(title, 18f, Font.BOLD, TEXT)); p.add(gap(8)); p.add(new Wrap(text, 14f, Font.PLAIN, MUTED)); return p;
     }
     static void info(String title, String text) { dialog(APP, message(title, text), "Ойлголоо", PRIMARY, null); }
     static boolean confirm(String title, String text, String ok, Color c) { return dialog(APP, message(title, text), ok, c, "Болих"); }
@@ -968,8 +1320,9 @@ public class CareerExplorer {
         JLayeredPane layer = frame.getLayeredPane();
         if (toastView != null) layer.remove(toastView);
         if (toastTimer != null) toastTimer.stop();
-        JLabel l = chip(text, new Color(0x111033), Color.WHITE); l.setFont(font(Font.BOLD, 13f));
-        l.setBorder(new EmptyBorder(11, 20, 11, 20)); l.setHorizontalAlignment(SwingConstants.CENTER);
+        JLabel l = chip(text, INK, Color.WHITE); l.setFont(font(Font.BOLD, 13f));
+        l.setIcon(new Ico("check", 16, LIME)); l.setIconTextGap(8);
+        l.setBorder(new EmptyBorder(12, 18, 12, 22)); l.setHorizontalAlignment(SwingConstants.CENTER);
         Dimension d = l.getPreferredSize(); int w = Math.min(d.width, layer.getWidth() - 20);
         l.setBounds((layer.getWidth() - w) / 2, Math.max(10, layer.getHeight() - 130), w, d.height);
         layer.add(l, JLayeredPane.POPUP_LAYER); toastView = l; layer.repaint();
@@ -993,8 +1346,12 @@ public class CareerExplorer {
     static void setupLook() {
         try { UIManager.setLookAndFeel(UIManager.getCrossPlatformLookAndFeelClassName()); }
         catch (Exception e) { e.printStackTrace(); }
-        if (!new Font("Segoe UI", Font.PLAIN, 14).getFamily(Locale.ROOT).equals("Segoe UI")) F = new Font(Font.SANS_SERIF, Font.PLAIN, 14);
+        Set<String> have = new HashSet<>(Arrays.asList(GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames(Locale.ROOT)));
+        F = new Font(Font.SANS_SERIF, Font.PLAIN, 14);
+        for (String fam : new String[]{"Segoe UI", "Inter", "Noto Sans", "DejaVu Sans"})
+            if (have.contains(fam)) { F = new Font(fam, Font.PLAIN, 14); break; }
         UIManager.put("ToolTip.font", font(Font.PLAIN, 12f));
+        UIManager.put("Button.disabledText", new ColorUIResource(0xEEF2F7));
     }
 
     public static void main(String[] a) {
@@ -1011,26 +1368,34 @@ public class CareerExplorer {
             }
             frame = new JFrame(APP);
             frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            // Жижиг дэлгэц, 125-150% масштаб дээр цонх дэлгэцээс гарахгүй
+            // Жижиг дэлгэц, 125-150% масштаб дээр цонх дэлгэцээс гарахгүй. Сүүлд ашигласан хэмжээг санана.
             Rectangle scr = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-            frame.setSize(Math.min(480, scr.width), Math.min(820, scr.height));
-            frame.setMinimumSize(new Dimension(Math.min(420, scr.width), Math.min(560, scr.height)));
+            int w = Math.max(380, Math.min(intSetting("w", 480), scr.width)), h = Math.max(520, Math.min(intSetting("h", 820), scr.height));
+            frame.setSize(w, h);
+            frame.setMinimumSize(new Dimension(Math.min(380, scr.width), Math.min(560, scr.height)));
             frame.setLocationRelativeTo(null);
             frame.setIconImage(appIcon());
             frame.add(root);
+            frame.addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) { saveWindow(); } });
             show("login");
             frame.setVisible(true);
+            if (Boolean.parseBoolean(settings.getProperty("max", "false"))) frame.setExtendedState(Frame.MAXIMIZED_BOTH);
             if (loadWarning != null) info("Анхааруулга", loadWarning);
         });
     }
 
     static Image appIcon() {
         BufferedImage im = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = im.createGraphics(); Logo l = new Logo(64); l.setSize(64, 64); l.paint(g); g.dispose();
+        Graphics2D g = im.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        Logo.draw(g, 64); g.dispose();
         return im;
     }
 
+    static String current = "login";
     static void show(String name) {
+        current = name;
+        savedListeners.clear();
         JPanel p;
         switch (name) {
             case "signup": p = signupPanel(); break;
@@ -1044,39 +1409,147 @@ public class CareerExplorer {
         root.add(p, BorderLayout.CENTER);
         root.revalidate(); root.repaint();
     }
+    /** Сэдэв солигдсоны дараа одоогийн дэлгэцийг шинээр зурна. */
+    static void rebuild() { frame.setIconImage(appIcon()); show(current); }
 
     static void enter(User u) {
         isAdmin = false; me = u; startTab = "home"; show(u.termsOk ? "main" : "terms");
     }
-    static void logout() { isAdmin = false; adminName = ""; me = null; startTab = "home"; show("login"); }
+    static void logout() { isAdmin = false; adminName = ""; me = null; startTab = "home"; adminTab = "dash"; adminQuery = ""; adminFilter = 0; show("login"); }
     static void askLogout() { if (confirm("Гарах уу?", "Та бүртгэлээсээ гарах гэж байна.", "Гарах", RED)) logout(); }
 
     static final String BANNED_MSG = "Таны бүртгэл дүрэм зөрчсөн тул хар жагсаалтад орсон байна. Админтай холбогдоно уу.";
 
-    static void demoLogin(String ph) {
+    /** Жишээ хэрэглэгч сонгоно: эхлээд үндсэн жишээ дугаар, байхгүй бол тухайн төрлийн хориогүй өөр хэрэглэгч. */
+    static User pickDemo(String role, String ph) {
         User u = byPhone(ph);
-        if (u == null) { info("Олдсонгүй", "Жишээ хэрэглэгч олдсонгүй (админ устгасан байж магадгүй)."); return; }
-        if (u.banned) { info("Нэвтрэх боломжгүй", "Энэ хэрэглэгч хар жагсаалтад байна."); return; }
+        if (u != null && !u.banned && role.equals(u.role)) return u;
+        for (User x : users) if (role.equals(x.role) && !x.banned) return x;
+        return null;
+    }
+    /** Жишээ хэрэглэгчээр нэвтэрнэ. Устгагдсан/хориглогдсон бол өөр хэрэглэгч сонгоно, огт байхгүй бол сэргээхийг санал болгоно. */
+    static void demoLogin(String role, String ph) {
+        String kind = "org".equals(role) ? "байгууллага" : "ажил хайгч";
+        User u = pickDemo(role, ph);
+        if (u == null) {
+            if (!confirm("Жишээ " + kind + " алга", "Нэвтрэх боломжтой " + kind + " үлдээгүй байна (устгагдсан эсвэл хар жагсаалтад орсон). Жишээ хэрэглэгчдийг сэргээх үү?", "Сэргээх", PRIMARY)) return;
+            FLAG.delete(); seedDemo();
+            u = pickDemo(role, ph);
+            if (u == null) { info("Нэвтрэх боломжгүй", "Жишээ " + kind + "ийн дугаар өөр бүртгэлд ашиглагдаж байна. Админ эрхээр шалгана уу."); return; }
+        }
+        boolean other = !u.phone.equals(ph);
         enter(u);
+        if (other) toast("Жишээ хэрэглэгч: " + u.name);
     }
 
-    /* ───────────── Нэвтрэх ───────────── */
-    static JPanel loginPanel() {
-        JPanel box = vbox();
-        box.add(centered(new Logo(76))); box.add(gap(8));
-        box.add(centered(label(APP, 30f, Font.BOLD, Color.WHITE)));
-        box.add(centered(label(DEV_MODE ? "Ажлаа 1 өдөр туршаад үз · BETA" : "Ажлаа 1 өдөр туршаад үз", 14f, Font.PLAIN, new Color(255, 255, 255, 230))));
-        box.add(gap(18));
+    /* ───────────── Нэвтрэх ─────────────
+     * Жижиг цонх: дээд хэсэгт хөдөлгөөнт топографи, доороос нь цагаан "хуудас" гарч ирнэ.
+     * Том цонх: зүүн талд танилцуулга, баруун талд нэвтрэх хэсэг (сунахгүй). */
+    static class LoginScreen extends JPanel {
+        final long t0 = System.nanoTime(); javax.swing.Timer timer;
+        boolean wide; int rightW;
+        final JComponent hero, brandWrap, colWrap; final JScrollPane sp; final Page holder; final Sheet sheet; final JPanel col;
+        final JLabel title, tagline;
+        LoginScreen(JComponent hero, JScrollPane sp, Page holder, Sheet sheet, JPanel col, JComponent colWrap, JComponent brandWrap, JLabel title, JLabel tagline) {
+            super(null); setOpaque(true);
+            this.hero = hero; this.sp = sp; this.holder = holder; this.sheet = sheet; this.col = col; this.colWrap = colWrap; this.brandWrap = brandWrap;
+            this.title = title; this.tagline = tagline;
+            add(hero); add(sp); hero.setVisible(false);
+        }
+        @Override public void addNotify() {
+            super.addNotify();
+            timer = new javax.swing.Timer(40, e -> {
+                if (!isShowing()) return;
+                if (wide) repaint(0, 0, getWidth() - rightW, getHeight());
+                else repaint(0, 0, getWidth(), Math.min(getHeight(), brandWrap.getHeight() + 40));
+            });
+            timer.start();
+        }
+        @Override public void removeNotify() { if (timer != null) timer.stop(); super.removeNotify(); }
+        void mode(boolean w) {
+            wide = w; hero.setVisible(w);
+            GridBagLayout gl = (GridBagLayout) sheet.getLayout(); GridBagConstraints gc = gl.getConstraints(colWrap); sheet.flat = w;
+            if (w) {
+                holder.remove(brandWrap); col.add(brandWrap, 0);
+                brandWrap.setBorder(new EmptyBorder(0, 0, 26, 0));
+                sheet.setBorder(new EmptyBorder(40, 56, 40, 56)); gc.anchor = GridBagConstraints.CENTER; gc.weighty = 1;
+            } else {
+                col.remove(brandWrap); holder.add(brandWrap, BorderLayout.NORTH);
+                brandWrap.setBorder(new EmptyBorder(40, 20, 30, 20));
+                sheet.setBorder(new EmptyBorder(30, 22, 30, 22)); gc.anchor = GridBagConstraints.NORTH; gc.weighty = 1;
+            }
+            gl.setConstraints(colWrap, gc);
+            title.setForeground(w ? TEXT : Color.WHITE); tagline.setForeground(w ? MUTED : W(215));
+            holder.revalidate(); repaint();
+        }
+        @Override public void doLayout() {
+            int w = getWidth(), h = getHeight();
+            boolean nw = w >= 980;
+            if (nw != wide || (!wide && brandWrap.getParent() != holder)) mode(nw);
+            if (wide) {
+                rightW = Math.max(460, Math.min(580, (int) (w * 0.40)));
+                int lw = w - rightW, hw = Math.min(560, lw - 2 * 72);
+                hero.setSize(hw, 10); hero.doLayout();
+                int hh = hero.getPreferredSize().height;
+                hero.setBounds(72, Math.max(48, (h - hh) / 2), hw, hh);
+                sp.setBounds(lw, 0, rightW, h);
+            } else {
+                rightW = 0; sp.setBounds(0, 0, w, h);
+            }
+        }
+        @Override protected void paintComponent(Graphics g) {
+            int w = getWidth(), h = getHeight();
+            if (w < 2 || h < 40) return;
+            Graphics2D g2 = smooth(g);
+            int lw = wide ? w - rightW : w;
+            double t = (System.nanoTime() - t0) / 1e9;
+            Graphics2D sg = (Graphics2D) g2.create(); sg.clipRect(0, 0, lw, h); topo(sg, lw, h, t, true); sg.dispose();
+            if (wide) { g2.setColor(SURFACE); g2.fillRect(lw, 0, w - lw, h); }
+            g2.dispose();
+        }
+    }
 
-        Card card = column(); card.setBorder(new EmptyBorder(20, 22, 22, 22));
+    static JPanel glassFeature(String icon, String title, String sub) {
+        Glass g = new Glass(new BorderLayout(14, 0)); g.setBorder(new EmptyBorder(14, 14, 14, 16));
+        g.add(new IconTile(icon, 44, LIME, INK, false), BorderLayout.WEST);
+        JPanel tx = vbox(); tx.add(label(title, 15.5f, Font.BOLD, Color.WHITE)); tx.add(gap(2)); tx.add(label(sub, 13f, Font.PLAIN, W(200)));
+        g.add(vmid(tx), BorderLayout.CENTER);
+        return g;
+    }
+
+    static JPanel loginPanel() {
+        // Том дэлгэцийн танилцуулга
+        JPanel hero = vbox();
+        if (DEV_MODE) { hero.add(chip("BETA", LIME, INK)); hero.add(gap(18)); }
+        hero.add(new Wrap("Ажлаа 1 өдөр\nтуршаад үз", 48f, Font.BOLD, Color.WHITE)); hero.add(gap(14));
+        hero.add(new Wrap("Ажил хайгч 1 өдрийн туршилтаар жинхэнэ ажлыг хийж үзэж, байгууллага тохирох хүнээ олно.", 16f, Font.PLAIN, W(215)));
+        hero.add(gap(28));
+        String[] fi = {"search", "route", "flag"};
+        for (int i = 1; i < 4; i++) { hero.add(glassFeature(fi[i - 1], Slides.T[i].replace("\n", " "), Slides.S[i].replace("\n", " "))); hero.add(gap(12)); }
+        int orgs = 0, seekers = 0; for (User u : users) if (!u.banned) { if ("org".equals(u.role)) orgs++; else seekers++; }
+        hero.add(gap(14));
+        hero.add(label(orgs + " байгууллага · " + seekers + " ажил хайгч бүртгэлтэй", 13.5f, Font.BOLD, LIME));
+
+        // Лого, нэр
+        JPanel brand = vbox();
+        JLabel title = label(APP, 30f, Font.BOLD, Color.WHITE);
+        JLabel tagline = label(DEV_MODE ? "Ажлаа 1 өдөр туршаад үз · BETA" : "Ажлаа 1 өдөр туршаад үз", 14f, Font.PLAIN, W(215));
+        brand.add(centered(new Logo(68))); brand.add(gap(14));
+        brand.add(centered(title)); brand.add(gap(4)); brand.add(centered(tagline));
+        Center brandWrap = new Center(brand, 420); brandWrap.setBorder(new EmptyBorder(40, 20, 30, 20));
+
+        // Маягт
+        JPanel form = vbox();
+        form.add(label("Тавтай морил", 23f, Font.BOLD, TEXT)); form.add(gap(4));
+        form.add(new Wrap("Утасны дугаар, нууц үгээ оруулж нэвтэрнэ үү", 13.5f, Font.PLAIN, MUTED)); form.add(gap(20));
         Field phone = new Field("Утасны дугаар", "8 оронтой дугаар", "", false, "phone").digits(8);
-        Field pass = new Field("Нууц үг", "Нууц үгээ оруулна уу", "", true, null);
+        Field pass = new Field("Нууц үг", "Нууц үгээ оруулна уу", "", true, "lock");
         Runnable doLogin = () -> {
             String ph = phone.text(), pw = pass.in.value();
             if (!validPhone(ph)) { phone.error("8 оронтой утасны дугаар оруулна уу"); return; }
             if (pw.isEmpty()) { pass.error("Нууц үгээ оруулна уу"); return; }
             for (String[] ad : ADMINS)
-                if (ad[0].equals(ph) && ad[1].equals(pw)) { isAdmin = true; adminName = ad[2]; me = null; show("admin"); return; }
+                if (ad[0].equals(ph) && ad[1].equals(pw)) { isAdmin = true; adminName = ad[2]; me = null; adminTab = "dash"; show("admin"); return; }
             User u = byPhone(ph);
             if (u != null && hash(pw, u.salt).equals(u.hash)) {
                 if (u.banned) info("Нэвтрэх боломжгүй", BANNED_MSG); else enter(u);
@@ -1085,55 +1558,75 @@ public class CareerExplorer {
             pass.error("Утас эсвэл нууц үг буруу байна");
         };
         onEnter(doLogin, phone, pass);
-        card.add(phone); card.add(pass);
-        card.add(button("Нэвтрэх", PRIMARY, doLogin));
-        card.add(gap(8));
-        card.add(button("Шинээр бүртгүүлэх", SURFACE, () -> show("signup")).ghost());
+        form.add(phone); form.add(pass); form.add(gap(2));
+        form.add(button("Нэвтрэх", PRIMARY, doLogin));
+        form.add(gap(10));
+        form.add(button("Шинээр бүртгүүлэх", SURFACE, () -> show("signup")).ghost());
         if (DEV_MODE) {
-            card.add(gap(14)); card.add(line()); card.add(gap(10));
-            card.add(label("Жишээ хэрэглэгчээр орж үзэх:", 12f, Font.PLAIN, MUTED)); card.add(gap(8));
-            card.add(grid(2, small("Ажил хайгч", GREEN, () -> demoLogin("99220001")),
-                             small("Байгууллага", PINK, () -> demoLogin("99110001"))));
+            form.add(gap(20));
+            form.add(line()); form.add(gap(14));
+            form.add(centered(label("Жишээ хэрэглэгчээр орж үзэх", 12.5f, Font.PLAIN, MUTED))); form.add(gap(10));
+            form.add(grid(2, small("Ажил хайгч", FIELD, () -> demoLogin("seeker", "99220001")).style(FIELD, TEXT).icon("briefcase"),
+                             small("Байгууллага", FIELD, () -> demoLogin("org", "99110001")).style(FIELD, TEXT).icon("building")));
         }
-        box.add(card);
 
-        Page holder = new Page(); holder.fillHeight = true; holder.setLayout(new GridBagLayout()); holder.setBorder(new EmptyBorder(20, 36, 20, 36));
-        GridBagConstraints gc = new GridBagConstraints(); gc.fill = GridBagConstraints.HORIZONTAL; gc.weightx = 1;
-        holder.add(box, gc);
+        JPanel col = vbox(); col.add(form);
+        Sheet sheet = new Sheet();
+        sheet.setOpaque(false); sheet.setBorder(new EmptyBorder(30, 22, 30, 22));
+        GridBagConstraints gc = new GridBagConstraints(); gc.fill = GridBagConstraints.HORIZONTAL; gc.weightx = 1; gc.weighty = 1; gc.anchor = GridBagConstraints.NORTH;
+        Center colWrap = new Center(col, 400);
+        sheet.add(colWrap, gc);
+        Page holder = new Page(); holder.fillHeight = true; holder.setLayout(new BorderLayout());
+        holder.add(brandWrap, BorderLayout.NORTH); holder.add(sheet, BorderLayout.CENTER);
         JScrollPane sp = scroll(holder); sp.getViewport().setOpaque(false);
         sp.getViewport().setScrollMode(JViewport.SIMPLE_SCROLL_MODE);
-        SceneBg bg = new SceneBg(); bg.setLayout(new BorderLayout()); bg.add(sp);
-        return bg;
+        return new LoginScreen(hero, sp, holder, sheet, col, colWrap, brandWrap, title, tagline);
+    }
+
+    /** Нэвтрэх маягтын цагаан "хуудас" (жижиг цонхонд дээд булангууд дугуй). */
+    static class Sheet extends JPanel {
+        boolean flat;
+        Sheet() { super(new GridBagLayout()); }
+        @Override protected void paintComponent(Graphics g) {
+                if (flat) return;
+                Graphics2D g2 = smooth(g); g2.setColor(SURFACE); g2.fillRoundRect(0, 0, getWidth(), getHeight() + 40, 34, 34);
+                g2.setColor(LINE); g2.fillRoundRect(getWidth() / 2 - 22, 10, 44, 5, 5, 5); g2.dispose();
+        }
     }
 
     /* ───────────── Бүртгүүлэх ───────────── */
     static class Choice extends JToggleButton {
-        final String title, sub;
-        Choice(String title, String sub, boolean on) {
-            super("", on); this.title = title; this.sub = sub;
+        final String title, sub, icon;
+        Choice(String title, String sub, String icon, boolean on) {
+            super("", on); this.title = title; this.sub = sub; this.icon = icon;
             setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false);
-            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); setPreferredSize(new Dimension(100, 68));
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); setPreferredSize(new Dimension(100, 80));
             getAccessibleContext().setAccessibleName(title);
         }
         @Override protected void paintComponent(Graphics g) {
-            Graphics2D g2 = smooth(g); boolean s = isSelected();
-            g2.setColor(s ? SOFT : SURFACE); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            Graphics2D g2 = smooth(g); boolean s = isSelected(); int w = getWidth(), h = getHeight();
+            g2.setColor(s ? SOFT : SURFACE); g2.fillRoundRect(0, 0, w - 1, h - 1, 20, 20);
             g2.setColor(s || isFocusOwner() ? PRIMARY : LINE); g2.setStroke(new BasicStroke(s ? 2f : 1f));
-            g2.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 18, 18);
-            g2.setColor(TEXT); g2.setFont(font(Font.BOLD, 14f)); g2.drawString(title, 14, 29);
-            g2.setColor(MUTED); g2.setFont(font(Font.PLAIN, 12f)); g2.drawString(sub, 14, 50);
+            g2.drawRoundRect(1, 1, w - 3, h - 3, 20, 20);
+            int ts = 42, ty = (h - ts) / 2;
+            g2.setColor(s ? PRIMARY : FIELD); g2.fillRoundRect(14, ty, ts, ts, 16, 16);
+            new Ico(icon, 22, s ? Color.WHITE : MUTED).paintIcon(this, g2, 14 + 10, ty + 10);
+            g2.setColor(TEXT); g2.setFont(font(Font.BOLD, 14.5f)); g2.drawString(title, 68, h / 2 - 3);
+            g2.setColor(MUTED); g2.setFont(font(Font.PLAIN, 12.5f)); g2.drawString(sub, 68, h / 2 + 15);
+            if (s) { g2.setColor(PRIMARY); g2.fillOval(w - 26, 10, 16, 16); new Ico("check", 12, Color.WHITE).paintIcon(this, g2, w - 24, 12); }
             g2.dispose();
         }
     }
 
     static JPanel photoRow(String initialText, String buttonText, Consumer<File> picked) {
         JPanel box = vbox();
+        box.add(label("Зураг", 12.5f, Font.BOLD, MUTED)); box.add(gap(6));
         Wrap status = new Wrap(initialText, 13f, Font.PLAIN, MUTED);
-        box.add(status); box.add(gap(6));
+        box.add(status); box.add(gap(8));
         box.add(button(buttonText, SURFACE, () -> {
             File f = pickPhoto();
             if (f != null) { picked.accept(f); status.setText("Сонгосон: " + f.getName()); status.setForeground(GREEN); }
-        }).ghost());
+        }).ghost().icon("camera"));
         box.add(gap(14));
         return box;
     }
@@ -1141,30 +1634,35 @@ public class CareerExplorer {
     static JPanel signupPanel() {
         File[] photo = {null};
         JPanel p = vbox();
-        Choice seeker = new Choice("Ажил хайгч", "Туршиж үзэх", true), org = new Choice("Байгууллага", "Хүн авах", false);
+        Choice seeker = new Choice("Ажил хайгч", "Туршиж үзэх", "briefcase", true), org = new Choice("Байгууллага", "Хүн авах", "building", false);
         ButtonGroup g = new ButtonGroup(); g.add(seeker); g.add(org);
-        p.add(label("Та хэн бэ?", 17f, Font.BOLD, TEXT)); p.add(gap(8)); p.add(grid(2, seeker, org)); p.add(gap(16));
+        p.add(pageTitle("Та хэн бэ?", "Бүртгэлийн төрлөө сонгоно уу")); p.add(gap(16));
+        p.add(grid(2, seeker, org)); p.add(gap(18));
 
+        Card form = column(); form.setBorder(new EmptyBorder(22, 20, 10, 20));
         JPanel sBox = vbox();
-        Field name = new Field("Нэр", "Таны нэр", "", false, null);
-        Field reg = new Field("Регистрийн дугаар", "Жишээ: УБ12345678", "", false, null);
+        Field name = new Field("Нэр", "Таны нэр", "", false, "user");
+        Field reg = new Field("Регистрийн дугаар", "Жишээ: УБ12345678", "", false, "id");
         sBox.add(name); sBox.add(reg);
         sBox.add(photoRow("e-Mongolia зураг (заавал биш)", "Зураг сонгох", f -> photo[0] = f));
 
         JPanel oBox = vbox();
-        Field orgName = new Field("Байгууллагын нэр", "Жишээ: Монгол Тех ХХК", "", false, null);
-        Field contact = new Field("Холбоо барих хүн", "Нэр", "", false, null);
+        Field orgName = new Field("Байгууллагын нэр", "Жишээ: Монгол Тех ХХК", "", false, "building");
+        Field contact = new Field("Холбоо барих хүн", "Нэр", "", false, "user");
         Field loc = new Field("Байршил (хаяг)", "Дүүрэг, хороо", "", false, "pin");
         oBox.add(orgName); oBox.add(contact); oBox.add(loc);
         oBox.setVisible(false);
-        seeker.addActionListener(e -> { sBox.setVisible(true); oBox.setVisible(false); p.revalidate(); });
-        org.addActionListener(e -> { sBox.setVisible(false); oBox.setVisible(true); p.revalidate(); });
-        p.add(sBox); p.add(oBox);
+        seeker.addActionListener(e -> { sBox.setVisible(true); oBox.setVisible(false); p.revalidate(); p.repaint(); });
+        org.addActionListener(e -> { sBox.setVisible(false); oBox.setVisible(true); p.revalidate(); p.repaint(); });
+        form.add(sBox); form.add(oBox);
 
+        form.add(line()); form.add(gap(16));
+        form.add(label("Нэвтрэх мэдээлэл", 14.5f, Font.BOLD, TEXT)); form.add(gap(12));
         Field phone = new Field("Утасны дугаар", "8 оронтой дугаар", "", false, "phone").digits(8);
-        Field pass = new Field("Нууц үг", "6-аас доошгүй тэмдэгт", "", true, null);
-        Field pass2 = new Field("Нууц үг давтах", "Нууц үгээ дахин оруулна уу", "", true, null);
-        p.add(phone); p.add(pass); p.add(pass2);
+        Field pass = new Field("Нууц үг", "6-аас доошгүй тэмдэгт", "", true, "lock");
+        Field pass2 = new Field("Нууц үг давтах", "Нууц үгээ дахин оруулна уу", "", true, "lock");
+        form.add(phone); form.add(pass); form.add(pass2);
+        p.add(form);
 
         Runnable submit = () -> {
             boolean isSeeker = seeker.isSelected();
@@ -1197,21 +1695,49 @@ public class CareerExplorer {
             show("terms");
         };
         onEnter(submit, name, reg, orgName, contact, loc, phone, pass, pass2);
-        p.add(gap(4)); p.add(button("Бүртгүүлэх", PRIMARY, submit));
+        p.add(gap(18)); p.add(button("Бүртгүүлэх", PRIMARY, submit));
+        p.add(gap(14));
+        JPanel already = hbox();
+        already.add(Box.createHorizontalGlue());
+        already.add(label("Бүртгэлтэй юу?", 13.5f, Font.PLAIN, MUTED)); already.add(hgap(4));
+        RoundButton toLogin = small("Нэвтрэх", BG, () -> show("login")).style(BG, ON_SOFT);
+        toLogin.setBorder(new EmptyBorder(6, 8, 6, 8)); toLogin.compact();
+        already.add(toLogin); already.add(Box.createHorizontalGlue());
+        p.add(already);
 
-        return screen(header("Бүртгүүлэх", () -> show("login")), page(p, 20, 26), null);
+        return screen(appBar("Бүртгүүлэх", () -> show("login")), page(p, 28, 20, 520), null);
     }
 
     /* ───────────── Журам ───────────── */
+    static final Pattern NUMBERED = Pattern.compile("(?s)(\\d+)\\.\\s*(.*)");
+    /** Журмыг дугаартай мөрүүд болгон харуулна. */
     static Card termsCard(String text) {
-        Card c = column(); c.add(new Wrap(text, 14f, Font.PLAIN, TEXT)); return c;
+        Card c = column(); c.setBorder(new EmptyBorder(20, 20, 18, 20));
+        String[] parts = text.split("\n\n");
+        for (int i = 0; i < parts.length; i++) {
+            Matcher m = NUMBERED.matcher(parts[i].trim());
+            if (m.matches()) {
+                JPanel bw = new JPanel(new BorderLayout()); bw.setOpaque(false);
+                bw.add(new Badge(m.group(1), 28, SOFT, ON_SOFT, true), BorderLayout.NORTH);
+                JPanel tw = vbox(); tw.add(gap(4)); tw.add(new Wrap(m.group(2), 14f, Font.PLAIN, TEXT));
+                JPanel r = new JPanel(new BorderLayout(14, 0)) {
+                    @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+                };
+                r.setOpaque(false); r.setAlignmentX(Component.LEFT_ALIGNMENT);
+                r.add(bw, BorderLayout.WEST); r.add(tw, BorderLayout.CENTER);
+                c.add(r);
+            } else {
+                c.add(gap(4)); c.add(line()); c.add(gap(12));
+                c.add(new Wrap(parts[i].trim(), 12.5f, Font.PLAIN, MUTED));
+            }
+            if (i < parts.length - 1) c.add(gap(14));
+        }
+        return c;
     }
     static JPanel termsPanel() {
-        JPanel s = vbox(); s.setOpaque(true); s.setBackground(SURFACE);
-        s.setBorder(BorderFactory.createCompoundBorder(new MatteBorder(1, 0, 0, 0, LINE), new EmptyBorder(12, 22, 16, 22)));
-        JCheckBox cb = new JCheckBox("Журмыг уншиж, зөвшөөрч байна"); cb.setOpaque(false); cb.setFont(font(Font.BOLD, 14f));
-        cb.setForeground(TEXT); cb.setAlignmentX(Component.LEFT_ALIGNMENT); cb.setFocusPainted(false); cb.setIconTextGap(10);
-        s.add(cb); s.add(gap(10));
+        JPanel s = vbox();
+        JCheckBox cb = checkBox("Журмыг уншиж, зөвшөөрч байна");
+        s.add(cb); s.add(gap(12));
         RoundButton go = button("Үргэлжлүүлэх", PRIMARY, () -> {
             me.termsOk = true;
             if (!save()) { me.termsOk = false; return; }
@@ -1220,77 +1746,209 @@ public class CareerExplorer {
         go.setEnabled(false); go.style(SLATE, Color.WHITE);
         cb.addActionListener(e -> { go.setEnabled(cb.isSelected()); go.style(cb.isSelected() ? PRIMARY : SLATE, Color.WHITE); });
         s.add(go);
-        JPanel body = vbox(); body.add(termsCard(TERMS));
-        return screen(header("Аппын журам", CareerExplorer::logout), page(body, 16, 20), s);
+        JPanel bottom = new JPanel(new BorderLayout()); bottom.setBackground(SURFACE);
+        bottom.setBorder(BorderFactory.createCompoundBorder(new MatteBorder(1, 0, 0, 0, LINE), new EmptyBorder(14, 20, 18, 20)));
+        bottom.add(new Center(s, 680));
+
+        JPanel body = vbox();
+        body.add(row(new IconTile("shield", 52, SOFT, ON_SOFT, false), pageTitle("Аппын журам", "Үргэлжлүүлэхийн өмнө журмыг уншиж танилцана уу."), null));
+        body.add(gap(20));
+        body.add(termsCard(TERMS));
+        return screen(appBar("Аппын журам", CareerExplorer::logout), page(body, 26, 20, 680), bottom);
     }
 
-    /* ───────────── Үндсэн дэлгэц ───────────── */
+    /* ───────────── Үндсэн бүрхүүл (цэс + табууд) ───────────── */
+    /** Хөвөгч доод цэсний товч (жижиг цонх). */
     static class NavButton extends JToggleButton {
-        final String kind;
         NavButton(String text, String kind) {
-            super(text); this.kind = kind;
-            setFont(font(Font.BOLD, 12f)); setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false);
-            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); setBorder(new EmptyBorder(7, 4, 7, 4));
+            super(text);
+            setFont(font(Font.BOLD, 11.5f)); setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false);
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); setBorder(new EmptyBorder(7, 2, 7, 2));
             setVerticalTextPosition(SwingConstants.BOTTOM); setHorizontalTextPosition(SwingConstants.CENTER); setIconTextGap(3);
-            setRolloverEnabled(true);
+            setRolloverEnabled(true); setIcon(new Ico(kind, 22, MUTED));
         }
         @Override protected void paintComponent(Graphics g) {
-            Color c = isSelected() ? (dark ? new Color(0xB4ABFF) : PRIMARY) : MUTED;
-            if (isSelected() || getModel().isRollover() || isFocusOwner()) {
-                Graphics2D g2 = smooth(g); g2.setColor(isSelected() ? SOFT : FIELD); g2.fillRoundRect(8, 0, getWidth() - 16, getHeight(), 18, 18); g2.dispose();
+            Color c = isSelected() ? ON_SOFT : getModel().isRollover() ? TEXT : MUTED;
+            if (isSelected() || isFocusOwner()) {
+                Graphics2D g2 = smooth(g); g2.setColor(isSelected() ? SOFT : FIELD); g2.fillRoundRect(2, 0, getWidth() - 4, getHeight(), 18, 18); g2.dispose();
             }
             if (!c.equals(getForeground())) setForeground(c);
-            if (!(getIcon() instanceof Ico) || !((Ico) getIcon()).color.equals(c)) setIcon(new Ico(kind, 22, c));
+            ((Ico) getIcon()).color = c;
             super.paintComponent(g);
         }
     }
 
-    static JPanel mainPanel() {
-        CardLayout cl = new CardLayout();
-        JPanel content = new JPanel(cl);
-        content.add(homeTab(), "home"); content.add(profileTab(), "profile"); content.add(settingsTab(), "settings");
-
-        String[] keys = {"home", "profile", "settings"}, names = {"Нүүр", "Профайл", "Тохиргоо"}, icons = {"home", "user", "gear"};
-        JPanel nav = new JPanel(new GridLayout(1, 3, 6, 0)); nav.setBackground(SURFACE);
-        nav.setBorder(BorderFactory.createCompoundBorder(new MatteBorder(1, 0, 0, 0, LINE), new EmptyBorder(6, 8, 8, 8)));
-        ButtonGroup group = new ButtonGroup();
-        for (int i = 0; i < 3; i++) {
-            final String key = keys[i];
-            NavButton b = new NavButton(names[i], icons[i]);
-            b.setIcon(new Ico(icons[i], 22, MUTED));
-            b.setToolTipText(names[i] + " (Alt+" + (i + 1) + ")"); b.setMnemonic(KeyEvent.VK_1 + i);
-            b.addActionListener(e -> cl.show(content, key));
-            group.add(b); nav.add(b);
-            if (key.equals(startTab)) { b.setSelected(true); cl.show(content, key); }
+    /** Харанхуй хажуугийн цэсний товч (том цонх). */
+    static class SideButton extends JToggleButton {
+        SideButton(String text, String kind) {
+            super(text);
+            putClientProperty("html.disable", Boolean.TRUE);
+            setFont(font(Font.BOLD, 14f)); setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false);
+            setHorizontalAlignment(SwingConstants.LEFT); setIconTextGap(12); setBorder(new EmptyBorder(12, 16, 12, 14));
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); setRolloverEnabled(true); setAlignmentX(Component.LEFT_ALIGNMENT);
+            setIcon(new Ico(kind, 20, W(160)));
         }
-        return screen(null, content, nav);
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        @Override protected void paintComponent(Graphics g) {
+            boolean on = isSelected(), hover = getModel().isRollover() || isFocusOwner();
+            Color c = on ? Color.WHITE : hover ? W(230) : W(160);
+            if (on || hover) {
+                Graphics2D g2 = smooth(g); g2.setColor(W(on ? 24 : 12)); g2.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+                if (on) { g2.setColor(LIME); g2.fillRoundRect(0, getHeight() / 2 - 10, 4, 20, 4, 4); }
+                g2.dispose();
+            }
+            if (!c.equals(getForeground())) setForeground(c);
+            ((Ico) getIcon()).color = on ? LIME : c;
+            super.paintComponent(g);
+        }
     }
 
-    static void fillList(JPanel list, JLabel count, boolean seeker, String q) {
+    /** Табуудын хооронд шилжих функц (одоогийн бүрхүүлд). */
+    static Consumer<String> navigate = k -> { };
+
+    /**
+     * Нийтлэг бүрхүүл: том цонхонд харанхуй хажуугийн цэс, жижиг цонхонд хөвөгч доод цэс.
+     * onSelect нь сонгосон табыг санахад хэрэглэгдэнэ.
+     */
+    static JPanel shell(String[] keys, String[] names, String[] icons, JComponent[] pages, String start, Consumer<String> onSelect,
+                        String uName, String uRole, String uPhoto) {
+        int n = keys.length;
+        CardLayout cl = new CardLayout();
+        JPanel content = new JPanel(cl); content.setBackground(BG);
+        for (int i = 0; i < n; i++) content.add(pages[i], keys[i]);
+        Map<String, List<AbstractButton>> byKey = new HashMap<>();
+        for (String k : keys) byKey.put(k, new ArrayList<>());
+        Consumer<String> select = key -> {
+            if (!byKey.containsKey(key)) key = keys[0];
+            cl.show(content, key); onSelect.accept(key);
+            for (AbstractButton b : byKey.get(key)) b.setSelected(true);
+        };
+        navigate = select;
+
+        // Хөвөгч доод цэс
+        JPanel nav = new JPanel(new GridLayout(1, n, 4, 0)) {
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D g2 = smooth(g); int w = getWidth(), h = getHeight();
+                g2.setColor(new Color(14, 27, 51, dark ? 90 : 22)); g2.fillRoundRect(0, 4, w, h - 4, 26, 26);
+                g2.setColor(SURFACE); g2.fillRoundRect(0, 0, w - 1, h - 4, 26, 26);
+                g2.setColor(LINE); g2.drawRoundRect(0, 0, w - 1, h - 4, 26, 26); g2.dispose();
+            }
+        };
+        nav.setOpaque(false); nav.setBorder(new EmptyBorder(6, 6, 10, 6));
+        JPanel navWrap = new JPanel(new BorderLayout()); navWrap.setBackground(BG); navWrap.setBorder(new EmptyBorder(4, 12, 10, 12));
+        navWrap.add(nav);
+        ButtonGroup bg1 = new ButtonGroup(), bg2 = new ButtonGroup();
+
+        // Харанхуй хажуугийн цэс
+        JPanel side = new JPanel() {
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D g2 = smooth(g); int w = getWidth(), h = getHeight();
+                g2.setColor(INK_BG); g2.fillRect(0, 0, w, h);
+                glow(g2, w * 0.2, h * 1.0, w * 1.2, alpha(PRIMARY, 70));
+                hill(g2, w * 0.3, h * 0.95, w * 0.9, 9, 4, 1, 10);
+                g2.dispose();
+            }
+        };
+        side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS)); side.setBorder(new EmptyBorder(22, 16, 16, 16));
+        JPanel brand = hbox();
+        brand.add(new Logo(38)); brand.add(hgap(10));
+        brand.add(label(APP, 16f, Font.BOLD, Color.WHITE)); brand.add(Box.createHorizontalGlue()); brand.add(hgap(8));
+        if (DEV_MODE) brand.add(chip("BETA", LIME, INK));
+        side.add(brand); side.add(gap(34));
+        side.add(label("ЦЭС", 11f, Font.BOLD, W(110))); side.add(gap(10));
+
+        for (int i = 0; i < n; i++) {
+            final String key = keys[i];
+            NavButton b = new NavButton(names[i], icons[i]);
+            b.setToolTipText(names[i] + " (Alt+" + (i + 1) + ")");
+            b.addActionListener(e -> select.accept(key));
+            bg1.add(b); nav.add(b); byKey.get(key).add(b);
+
+            SideButton s = new SideButton(names[i], icons[i]);
+            s.setToolTipText(names[i] + " (Alt+" + (i + 1) + ")");
+            s.addActionListener(e -> select.accept(key));
+            bg2.add(s); side.add(s); side.add(gap(4)); byKey.get(key).add(s);
+        }
+        side.add(Box.createVerticalGlue());
+
+        JPanel userCard = new JPanel(new BorderLayout(10, 0)) {
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D g2 = smooth(g); g2.setColor(W(16)); g2.fillRoundRect(0, 0, getWidth(), getHeight(), 18, 18);
+                g2.setColor(W(22)); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18); g2.dispose();
+            }
+            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        };
+        userCard.setOpaque(false); userCard.setAlignmentX(Component.LEFT_ALIGNMENT); userCard.setBorder(new EmptyBorder(10, 10, 10, 6));
+        userCard.add(new Avatar(uPhoto, uName, 40, CORAL), BorderLayout.WEST);
+        JPanel ut = vbox(); ut.add(label(uName, 13.5f, Font.BOLD, Color.WHITE)); ut.add(label(uRole, 12f, Font.PLAIN, W(150)));
+        userCard.add(vmid(ut), BorderLayout.CENTER);
+        userCard.add(new IconBtn("exit", 18, W(190), "Бүртгэлээс гарах", CareerExplorer::askLogout).hover(W(24)), BorderLayout.EAST);
+        side.add(userCard);
+
+        JPanel shell = new JPanel(null) {
+            @Override public void doLayout() {
+                int w = getWidth(), h = getHeight(); boolean wide = w >= WIDE;
+                if (side.isVisible() != wide) side.setVisible(wide);
+                if (navWrap.isVisible() == wide) navWrap.setVisible(!wide);
+                if (wide) { side.setBounds(0, 0, SIDE_W, h); content.setBounds(SIDE_W, 0, w - SIDE_W, h); }
+                else { int nh = navWrap.getPreferredSize().height; content.setBounds(0, 0, w, h - nh); navWrap.setBounds(0, h - nh, w, nh); }
+            }
+        };
+        shell.setBackground(BG); shell.add(side); shell.add(content); shell.add(navWrap);
+        for (int i = 0; i < n; i++) {
+            final String key = keys[i];
+            shell.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(KeyEvent.VK_1 + i, InputEvent.ALT_DOWN_MASK), "tab" + key);
+            shell.getActionMap().put("tab" + key, new AbstractAction() { @Override public void actionPerformed(ActionEvent e) { select.accept(key); } });
+        }
+        select.accept(start);
+        return shell;
+    }
+
+    static JPanel mainPanel() {
+        boolean seeker = "seeker".equals(me.role);
+        return shell(new String[]{"home", "saved", "profile", "settings"},
+                     new String[]{"Нүүр", "Хадгалсан", "Профайл", "Тохиргоо"},
+                     new String[]{"home", "heart", "user", "gear"},
+                     new JComponent[]{homeTab(), savedTab(), profileTab(), settingsTab(false)},
+                     startTab, k -> startTab = k,
+                     me.name, seeker ? "Ажил хайгч" : "Байгууллага", seeker ? me.photo : null);
+    }
+
+    /* ───────────── Нүүр, хадгалсан ───────────── */
+    /** Жагсаалтын карт: хөрөг, нэр, байршил/утас, ♥ товч. */
+    static Card personCard(User u, boolean seeker, int n) {
+        Card c = new Card(); c.setLayout(new BorderLayout(14, 0)); c.setBorder(new EmptyBorder(14, 14, 17, 10));
+        c.add(new Avatar(seeker ? null : u.photo, u.name, 52, pal(n)), BorderLayout.WEST);
+        JPanel tx = vbox();
+        tx.add(label(u.name, 15f, Font.BOLD, TEXT)); tx.add(gap(4));
+        JLabel sub = label(seeker ? u.location : u.phone, 12.5f, Font.PLAIN, MUTED);
+        sub.setIcon(new Ico(seeker ? "pin" : "phone", 14, MUTED)); sub.setIconTextGap(5);
+        tx.add(sub);
+        if (seeker && u.contact != null) { tx.add(gap(3)); JLabel ct = label(u.contact, 12.5f, Font.PLAIN, MUTED); ct.setIcon(new Ico("user", 14, MUTED)); ct.setIconTextGap(5); tx.add(ct); }
+        c.add(vmid(tx), BorderLayout.CENTER);
+        boolean on = isSaved(u);
+        IconBtn heart = new IconBtn(on ? "heartfill" : "heart", 20, on ? CORAL : MUTED, on ? "Хадгалснаас хасах" : "Хадгалах", () -> toggleSaved(u));
+        c.add(vmid(heart), BorderLayout.EAST);
+        clickable(c, () -> details(u, seeker));
+        return c;
+    }
+
+    static void fillList(JPanel list, JLabel count, boolean seeker, String q, boolean onlySaved) {
         list.removeAll();
+        JPanel g = rgrid(320, 12);
         int n = 0;
         for (User u : users) {
             if (u.role.equals(me.role) || u.banned) continue;
+            if (onlySaved && !isSaved(u)) continue;
             String hay = (u.name + " " + (seeker ? u.location : u.phone)).toLowerCase(Locale.ROOT);
             if (!q.isEmpty() && !hay.contains(q)) continue;
-            Card c = new Card(); c.setLayout(new BorderLayout(12, 0));
-            c.add(new Avatar(seeker ? null : u.photo, u.name, 46, PALETTE[n % PALETTE.length]), BorderLayout.WEST);
-            JPanel tx = vbox();
-            tx.add(label(u.name, 15f, Font.BOLD, TEXT)); tx.add(gap(3));
-            JLabel sub = label(seeker ? u.location : u.phone, 12.5f, Font.PLAIN, MUTED);
-            sub.setIcon(new Ico(seeker ? "pin" : "phone", 14, MUTED));
-            tx.add(sub);
-            c.add(tx, BorderLayout.CENTER);
-            c.add(new JLabel(new Ico("next", 18, MUTED)), BorderLayout.EAST);
-            clickable(c, () -> details(u, seeker));
-            list.add(c); list.add(gap(8)); n++;
+            g.add(personCard(u, seeker, n)); n++;
         }
         if (n == 0) {
-            Card c = column();
-            c.add(new Wrap(q.isEmpty() ? "Одоогоор бүртгэл алга." : "Хайлтад тохирох үр дүн олдсонгүй. Өөр үгээр хайж үзнэ үү.", 13.5f, Font.PLAIN, MUTED));
-            list.add(c);
-        }
-        count.setText(n + " үр дүн");
+            if (onlySaved) list.add(emptyState("heart", "Та одоогоор юу ч хадгалаагүй байна. Нүүр хуудаснаас ♥ дарж хадгална уу."));
+            else list.add(emptyState("search", q.isEmpty() ? "Одоогоор бүртгэл алга." : "Хайлтад тохирох үр дүн олдсонгүй. Өөр үгээр хайж үзнэ үү."));
+        } else list.add(g);
+        if (count != null) count.setText(n + " үр дүн");
         list.revalidate(); list.repaint();
     }
 
@@ -1299,9 +1957,12 @@ public class CareerExplorer {
         c.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); c.setFocusable(true);
         c.addMouseListener(new MouseAdapter() {
             @Override public void mouseEntered(MouseEvent e) { c.fill = SOFT; c.repaint(); }
-            @Override public void mouseExited(MouseEvent e) { c.fill = null; c.repaint(); }
+            @Override public void mouseExited(MouseEvent e) {
+                Point p = SwingUtilities.convertPoint(c, e.getPoint(), c);
+                if (!c.contains(p)) { c.fill = null; c.repaint(); }
+            }
             @Override public void mouseReleased(MouseEvent e) {
-                if (SwingUtilities.isLeftMouseButton(e) && c.contains(e.getPoint())) { c.fill = null; r.run(); }
+                if (SwingUtilities.isLeftMouseButton(e) && c.contains(e.getPoint())) { c.fill = null; c.repaint(); r.run(); }
             }
         });
         c.addFocusListener(new FocusAdapter() {
@@ -1313,59 +1974,90 @@ public class CareerExplorer {
         });
     }
 
+    static JLabel glassPill(String icon, String text) {
+        JLabel l = chip(text, W(26), Color.WHITE); l.setFont(font(Font.BOLD, 12.5f)); l.setBorder(new EmptyBorder(7, 12, 7, 14));
+        l.setIcon(new Ico(icon, 15, LIME)); l.setIconTextGap(7); return l;
+    }
+
     static JPanel homeTab() {
         boolean seeker = "seeker".equals(me.role);
         JPanel p = vbox();
 
-        Gradient hero = new Gradient().animated(); hero.setLayout(new BoxLayout(hero, BoxLayout.Y_AXIS));
-        hero.setBorder(new EmptyBorder(22, 22, 52, 22)); hero.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JPanel brand = new JPanel(); brand.setLayout(new BoxLayout(brand, BoxLayout.X_AXIS)); brand.setOpaque(false); brand.setAlignmentX(Component.LEFT_ALIGNMENT);
-        brand.add(new Logo(40)); brand.add(Box.createHorizontalStrut(10)); brand.add(label(APP, 18f, Font.BOLD, Color.WHITE)); brand.add(Box.createHorizontalGlue());
-        if (DEV_MODE) brand.add(chip("BETA", ACCENT, Color.WHITE));
-        hero.add(brand); hero.add(gap(18));
-        hero.add(new Wrap("Сайн байна уу, " + me.name + "!", 24f, Font.BOLD, Color.WHITE)); hero.add(gap(6));
-        hero.add(new Wrap("Ажил хайгч 1 өдрийн туршилтаар жинхэнэ ажлыг хийж үзэж, байгууллага тохирох хүнээ олно.", 14f, Font.PLAIN, new Color(255, 255, 255, 228)));
-        p.add(hero);
+        TopoPanel hero = new TopoPanel(true, 28, false); hero.setLayout(new BoxLayout(hero, BoxLayout.Y_AXIS));
+        hero.setBorder(new EmptyBorder(24, 26, 26, 26));
+        JPanel top = hbox();
+        top.add(chip(seeker ? "Ажил хайгч" : "Байгууллага", LIME, INK)); top.add(Box.createHorizontalGlue());
+        if (DEV_MODE) top.add(chip("BETA", W(30), Color.WHITE));
+        hero.add(top); hero.add(gap(18));
+        hero.add(new Wrap("Сайн байна уу, " + me.name + "!", 28f, Font.BOLD, Color.WHITE)); hero.add(gap(8));
+        hero.add(new Wrap("Ажил хайгч 1 өдрийн туршилтаар жинхэнэ ажлыг хийж үзэж, байгууллага тохирох хүнээ олно.", 14.5f, Font.PLAIN, W(215)));
+        hero.add(gap(18));
+        int others = 0; for (User u : users) if (!u.role.equals(me.role) && !u.banned) others++;
+        JPanel pills = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6)) { @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); } };
+        pills.setOpaque(false); pills.setAlignmentX(Component.LEFT_ALIGNMENT);
+        ((FlowLayout) pills.getLayout()).setHgap(8);
+        pills.setBorder(new EmptyBorder(0, -8, 0, 0));
+        pills.add(glassPill(seeker ? "building" : "users", others + (seeker ? " байгууллага" : " ажил хайгч")));
+        pills.add(glassPill("compass", "1 өдрийн туршилт"));
+        JLabel savedPill = glassPill("heart", savedCount() + " хадгалсан");
+        pills.add(savedPill);
+        hero.add(pills);
+        p.add(hero); p.add(gap(28));
 
-        JPanel body = vbox(); body.setBorder(new EmptyBorder(16, 18, 18, 18));
-
-        // Хамгийн их хэрэгтэй хайлт, жагсаалт дээр байрлана
-        body.add(label(seeker ? "Ажлын санал (байгууллагууд)" : "Туршилтад хамрагдах хүмүүс", 17f, Font.BOLD, TEXT)); body.add(gap(10));
+        // Хайлт, жагсаалт
+        JLabel count = chip("", SOFT, ON_SOFT); count.setFont(font(Font.BOLD, 12f));
+        p.add(split(heading(seeker ? "Ажлын санал (байгууллагууд)" : "Туршилтад хамрагдах хүмүүс"), count)); p.add(gap(12));
         Field search = new Field(seeker ? "Нэр эсвэл байршлаар хайх" : "Нэр эсвэл утсаар хайх", "Хайх үгээ бичнэ үү…", "", false, "search");
         search.in.registerKeyboardAction(e -> search.in.setText(""), KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED);
         search.in.setToolTipText("Esc дарж цэвэрлэнэ");
-        body.add(search);
-        JLabel count = label("", 12f, Font.PLAIN, MUTED); body.add(count); body.add(gap(6));
-        JPanel list = vbox(); body.add(list);
-        fillList(list, count, seeker, "");
-        onChange(search.in, () -> fillList(list, count, seeker, search.text().toLowerCase(Locale.ROOT)));
+        p.add(search);
+        JPanel list = vbox(); p.add(list);
+        Runnable refill = () -> fillList(list, count, seeker, search.text().toLowerCase(Locale.ROOT), false);
+        refill.run();
+        onChange(search.in, refill);
+        savedListeners.add(refill);
+        savedListeners.add(() -> savedPill.setText(savedCount() + " хадгалсан"));
 
-        body.add(gap(14)); body.add(new Slides()); body.add(gap(18));
-        body.add(label("Хэрхэн ажилладаг вэ?", 17f, Font.BOLD, TEXT)); body.add(gap(8));
+        p.add(gap(30)); p.add(new Slides()); p.add(gap(30));
+        p.add(heading("Хэрхэн ажилладаг вэ?")); p.add(gap(12));
         String[][] steps = {{"1", "Бүртгүүлнэ", "Мэдээллээ оруулж, журмыг зөвшөөрнө"},
                             {"2", "Холбогдоно", seeker ? "Байгууллагыг сонгож холбогдоно" : "Ажил хайгчтай холбогдоно"},
                             {"3", "1 өдөр туршина", "Дагалдан явж ажлыг бодитоор хийж үзнэ"}};
-        for (String[] s : steps) {
-            Card c = new Card(); c.setLayout(new BorderLayout(12, 0));
-            c.add(new Avatar(null, s[0], 34, ACCENT), BorderLayout.WEST);
-            JPanel tx = vbox(); tx.add(label(s[1], 14f, Font.BOLD, TEXT)); tx.add(new Wrap(s[2], 12.5f, Font.PLAIN, MUTED));
-            c.add(tx, BorderLayout.CENTER);
-            body.add(c); body.add(gap(8));
+        JPanel sg = rgrid(220, 12, 3);
+        Color[] sc = {PRIMARY, CORAL, BLUE};
+        for (int i = 0; i < 3; i++) {
+            String[] s = steps[i];
+            Card c = column(); c.setBorder(new EmptyBorder(18, 18, 20, 18));
+            c.add(new Badge(s[0], 40, sc[i], Color.WHITE, true)); c.add(gap(14));
+            c.add(label(s[1], 15.5f, Font.BOLD, TEXT)); c.add(gap(4)); c.add(new Wrap(s[2], 13f, Font.PLAIN, MUTED));
+            sg.add(c);
         }
+        p.add(sg);
         if (DEV_MODE) {
-            body.add(gap(6));
-            body.add(new Wrap("Апп хөгжүүлэлтийн шатанд байна. Зарим боломж хараахан бэлэн болоогүй.", 12f, Font.PLAIN, MUTED));
+            p.add(gap(18));
+            p.add(new Wrap("Апп хөгжүүлэлтийн шатанд байна. Зарим боломж хараахан бэлэн болоогүй.", 12f, Font.PLAIN, MUTED));
         }
-        p.add(body);
-        return screen(null, page(p, 0, 0), null);
+        return screen(null, page(p, 22, 22, 1060), null);
+    }
+
+    static JPanel savedTab() {
+        boolean seeker = "seeker".equals(me.role);
+        JPanel p = vbox();
+        p.add(pageTitle("Хадгалсан", seeker ? "Таны ♥ дарж тэмдэглэсэн байгууллагууд" : "Таны ♥ дарж тэмдэглэсэн ажил хайгчид")); p.add(gap(22));
+        JPanel list = vbox(); p.add(list);
+        Runnable refill = () -> fillList(list, null, seeker, "", true);
+        refill.run();
+        savedListeners.add(refill);
+        return screen(null, page(p, 28, 22, 1060), null);
     }
 
     static void details(User u, boolean org) {
         JPanel b = vbox();
-        b.add(centered(new Avatar(org ? null : u.photo, u.name, 72, PRIMARY))); b.add(gap(8));
-        b.add(centered(label(u.name, 18f, Font.BOLD, TEXT))); b.add(gap(14));
-        if (org) { row(b, "Холбоо барих хүн", u.contact); row(b, "Байршил", u.location); }
-        row(b, "Утас", u.phone);
+        b.add(centered(new Avatar(org ? null : u.photo, u.name, 76, PRIMARY))); b.add(gap(12));
+        b.add(centered(label(u.name, 19f, Font.BOLD, TEXT))); b.add(gap(6));
+        b.add(centered(chip(org ? "Байгууллага" : "Ажил хайгч", SOFT, ON_SOFT))); b.add(gap(18));
+        if (org) { infoRow(b, "user", "Холбоо барих хүн", u.contact); infoRow(b, "pin", "Байршил", u.location); }
+        infoRow(b, "phone", "Утас", u.phone);
         if (dialog("Дэлгэрэнгүй", b, "Утас хуулах", PRIMARY, "Хаах")) {
             try {
                 Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(u.phone), null);
@@ -1374,55 +2066,68 @@ public class CareerExplorer {
         }
     }
 
+    /* ───────────── Профайл ───────────── */
     static JPanel profileTab() {
         boolean seeker = "seeker".equals(me.role);
         JPanel p = vbox();
 
-        Gradient h = new Gradient(); h.setLayout(new BoxLayout(h, BoxLayout.Y_AXIS));
-        h.setBorder(new EmptyBorder(26, 24, 24, 24)); h.setAlignmentX(Component.LEFT_ALIGNMENT);
-        h.add(centered(new Avatar(me.photo, me.name, 104, ACCENT))); h.add(gap(10));
-        h.add(centered(label(me.name, 22f, Font.BOLD, Color.WHITE))); h.add(gap(4));
-        h.add(centered(chip(seeker ? "Ажил хайгч" : "Байгууллага", new Color(255, 255, 255, 50), Color.WHITE)));
-        p.add(h);
+        TopoPanel h = new TopoPanel(false, 28, false); h.setLayout(new BoxLayout(h, BoxLayout.Y_AXIS));
+        h.setBorder(new EmptyBorder(30, 24, 28, 24));
+        h.add(centered(new Avatar(me.photo, me.name, 100, CORAL))); h.add(gap(14));
+        h.add(centered(label(me.name, 24f, Font.BOLD, Color.WHITE))); h.add(gap(8));
+        h.add(centered(chip(seeker ? "Ажил хайгч" : "Байгууллага", LIME, INK)));
+        p.add(h); p.add(gap(18));
 
-        JPanel body = vbox(); body.setBorder(new EmptyBorder(16, 18, 18, 18));
-        Card c = column();
+        // Профайлын бүрдэл
+        String[] vals = seeker ? new String[]{me.name, me.phone, me.regno, me.photo} : new String[]{me.name, me.contact, me.location, me.phone};
+        int filled = 0; for (String v : vals) if (v != null && !v.isEmpty()) filled++;
+        int pct = filled * 100 / vals.length;
+        Card done = column(); done.setBorder(new EmptyBorder(18, 20, 16, 20));
+        done.add(new Bar("Профайлын бүрдэл", pct));
+        if (pct < 100) { done.add(gap(4)); done.add(new Wrap(seeker && me.photo == null ? "e-Mongolia зургаа нэмбэл байгууллагууд танд илүү итгэнэ." : "Дутуу мэдээллээ бөглөнө үү.", 12.5f, Font.PLAIN, MUTED)); }
+        p.add(done); p.add(gap(14));
+
+        Card c = column(); c.setBorder(new EmptyBorder(20, 20, 8, 20));
+        c.add(label("Хувийн мэдээлэл", 15.5f, Font.BOLD, TEXT)); c.add(gap(16));
         if (seeker) {
-            row(c, "Нэр", me.name); row(c, "Утас", me.phone);
+            infoRow(c, "user", "Нэр", me.name); infoRow(c, "phone", "Утас", me.phone);
             String r = me.regno == null ? "" : me.regno;
-            row(c, "Регистр", r.length() == 10 ? r.substring(0, 2) + "******" + r.substring(8) : "—");
+            infoRow(c, "id", "Регистр", r.length() == 10 ? r.substring(0, 2) + "******" + r.substring(8) : "—");
         } else {
-            row(c, "Байгууллага", me.name); row(c, "Холбоо барих", me.contact);
-            row(c, "Байршил", me.location); row(c, "Утас", me.phone);
+            infoRow(c, "building", "Байгууллага", me.name); infoRow(c, "user", "Холбоо барих", me.contact);
+            infoRow(c, "pin", "Байршил", me.location); infoRow(c, "phone", "Утас", me.phone);
         }
-        body.add(c); body.add(gap(14));
-        body.add(button("Профайл засах", PRIMARY, () -> show("edit")));
-        p.add(body);
-        return screen(null, page(p, 0, 0), null);
-    }
-    static void row(JPanel c, String k, String v) {
-        c.add(label(k, 12f, Font.PLAIN, MUTED)); c.add(new Wrap(v == null || v.isEmpty() ? "—" : v, 15f, Font.BOLD, TEXT)); c.add(gap(10));
+        p.add(c); p.add(gap(16));
+        p.add(grid(2, button("Хадгалсан", SURFACE, () -> navigate.accept("saved")).ghost().icon("heart"),
+                      button("Профайл засах", PRIMARY, () -> show("edit")).icon("edit")));
+        return screen(null, page(p, 22, 22, 720), null);
     }
 
     static JPanel editPanel() {
         boolean seeker = "seeker".equals(me.role);
         File[] photo = {null};
         JPanel p = vbox();
-        Field name = new Field(seeker ? "Нэр" : "Байгууллагын нэр", "", me.name, false, null);
-        p.add(name);
+        JPanel ht = vbox(); ht.add(label("Мэдээллээ шинэчлэх", 21f, Font.BOLD, TEXT)); ht.add(gap(2));
+        ht.add(new Wrap(seeker ? "Ажил хайгч" : "Байгууллага", 13.5f, Font.PLAIN, MUTED));
+        p.add(row(new Avatar(me.photo, me.name, 64, CORAL), ht, null)); p.add(gap(20));
+
+        Card form = column(); form.setBorder(new EmptyBorder(22, 20, 10, 20));
+        Field name = new Field(seeker ? "Нэр" : "Байгууллагын нэр", "", me.name, false, seeker ? "user" : "building");
+        form.add(name);
         Field reg = null, contact = null, loc = null;
         if (seeker) {
-            reg = new Field("Регистрийн дугаар", "Жишээ: УБ12345678", me.regno, false, null);
-            p.add(reg);
-            p.add(photoRow("e-Mongolia зураг: одоогийнх хэвээр", "Зураг солих", f -> photo[0] = f));
+            reg = new Field("Регистрийн дугаар", "Жишээ: УБ12345678", me.regno, false, "id");
+            form.add(reg);
+            form.add(photoRow("e-Mongolia зураг: одоогийнх хэвээр", "Зураг солих", f -> photo[0] = f));
         } else {
-            contact = new Field("Холбоо барих хүн", "", me.contact, false, null);
+            contact = new Field("Холбоо барих хүн", "", me.contact, false, "user");
             loc = new Field("Байршил (хаяг)", "", me.location, false, "pin");
-            p.add(contact); p.add(loc);
+            form.add(contact); form.add(loc);
         }
         Field phone = new Field("Утасны дугаар", "8 оронтой дугаар", me.phone, false, "phone").digits(8);
-        Field pass = new Field("Шинэ нууц үг", "Солихгүй бол хоосон үлдээнэ", "", true, null);
-        p.add(phone); p.add(pass);
+        Field pass = new Field("Шинэ нууц үг", "Солихгүй бол хоосон үлдээнэ", "", true, "lock");
+        form.add(phone); form.add(pass);
+        p.add(form);
 
         final Field fReg = reg, fContact = contact, fLoc = loc;
         Runnable leave = () -> { startTab = "profile"; show("main"); };
@@ -1445,87 +2150,186 @@ public class CareerExplorer {
                 try { newPhoto = copyPhoto(photo[0]); }
                 catch (IOException e) { info("Алдаа", "Зураг хуулж чадсангүй. Өөр зураг сонгоно уу."); return; }
             }
+            String oldPhone = me.phone;
             if (seeker) { me.regno = rg; if (newPhoto != null) me.photo = newPhoto; }
             else { me.contact = fContact.text(); me.location = fLoc.text(); }
             me.name = name.text(); me.phone = ph;
             if (!pw.isEmpty()) { me.salt = UUID.randomUUID().toString(); me.hash = hash(pw, me.salt); }
+            // Бусдын "хадгалсан" жагсаалтад байгаа хуучин дугаарыг шинэчилнэ
+            if (!oldPhone.equals(ph)) for (User u : users) if (u.saved != null) { int i = u.saved.indexOf(oldPhone); if (i >= 0) u.saved.set(i, ph); }
             if (!save()) return;
             leave.run(); toast("Мэдээлэл амжилттай хадгалагдлаа");
         };
         onEnter(submit, seeker ? new Field[]{name, reg, phone, pass} : new Field[]{name, contact, loc, phone, pass});
-        p.add(gap(4)); p.add(button("Хадгалах", PRIMARY, submit));
-        p.add(gap(8)); p.add(button("Болих", SURFACE, leave).ghost());
+        p.add(gap(18));
+        p.add(grid(2, button("Болих", SURFACE, leave).ghost(), button("Хадгалах", PRIMARY, submit).icon("check")));
 
-        return screen(header("Профайл засах", leave), page(p, 20, 26), null);
+        return screen(appBar("Профайл засах", leave), page(p, 28, 20, 520), null);
     }
 
-    /* ───────────── Тохиргоо ───────────── */
-    static void switchRow(JPanel c, String text, String sub, Switch sw) {
-        JPanel r = new JPanel(new BorderLayout(10, 0)) {
-            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
-        };
-        r.setOpaque(false); r.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JPanel tx = vbox(); tx.add(label(text, 14f, Font.BOLD, TEXT)); tx.add(label(sub, 12f, Font.PLAIN, MUTED));
-        JPanel right = new JPanel(new GridBagLayout()); right.setOpaque(false); right.add(sw);
-        sw.getAccessibleContext().setAccessibleName(text);
-        r.add(tx, BorderLayout.CENTER); r.add(right, BorderLayout.EAST);
-        c.add(r); c.add(gap(10));
+    /* ───────────── Тохиргоо (хэрэглэгч ба админ) ───────────── */
+    /** Үндсэн өнгө сонгох дугуй. */
+    static class Swatch extends JButton {
+        final String key; final Color c;
+        Swatch(String key, String name) {
+            this.key = key; c = accentColor(key); setToolTipText(name); getAccessibleContext().setAccessibleName(name);
+            Dimension d = new Dimension(40, 40); setPreferredSize(d); setMinimumSize(d); setMaximumSize(d);
+            setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false); setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            addActionListener(e -> { if (!key.equals(accent)) { applyTheme(dark, key); saveSettings(); rebuild(); toast("Үндсэн өнгө: " + name); } });
+        }
+        @Override protected void paintComponent(Graphics g) {
+            Graphics2D g2 = smooth(g); boolean on = key.equals(accent);
+            g2.setColor(c); g2.fillOval(5, 5, 30, 30);
+            if (on || isFocusOwner() || getModel().isRollover()) { g2.setColor(on ? c : alpha(c, 110)); g2.setStroke(new BasicStroke(2f)); g2.drawOval(1, 1, 37, 37); }
+            if (on) new Ico("check", 16, Color.WHITE).paintIcon(this, g2, 12, 12);
+            g2.dispose();
+        }
     }
-    static JPanel settingsTab() {
+
+    static JPanel settingRow(String icon, String title, String sub, JComponent right) {
+        return row(new IconTile(icon, 42, SOFT, ON_SOFT, false), textPair(title, sub), right);
+    }
+    static void sep(JPanel c) { c.add(gap(14)); c.add(line()); c.add(gap(14)); }
+
+    static JPanel settingsTab(boolean admin) {
         JPanel p = vbox();
-        p.add(label("Харагдац", 17f, Font.BOLD, TEXT)); p.add(gap(8));
+        p.add(pageTitle("Тохиргоо", admin ? "Админ самбарын харагдац, өгөгдөл" : "Аппын харагдац, бүртгэл")); p.add(gap(24));
+
+        p.add(caption("Харагдац")); p.add(gap(8));
         Card s = column();
         Switch darkSwitch = new Switch(dark);
-        darkSwitch.addActionListener(e -> {
-            applyTheme(darkSwitch.isSelected()); saveSettings();
-            startTab = "settings"; show("main");
-        });
-        switchRow(s, "Харанхуй горим", "Сонголт автоматаар хадгалагдана", darkSwitch);
+        darkSwitch.addActionListener(e -> { applyTheme(darkSwitch.isSelected(), accent); saveSettings(); rebuild(); });
+        s.add(settingRow("moon", "Харанхуй горим", "Сонголт автоматаар хадгалагдана", darkSwitch));
+        sep(s);
+        JPanel sw = hbox();
+        for (String[] a : ACCENTS) { sw.add(new Swatch(a[0], a[1])); sw.add(hgap(4)); }
+        s.add(settingRow("palette", "Үндсэн өнгө", accentName(accent), null));
+        s.add(gap(10));
+        JPanel swWrap = hbox(); swWrap.add(hgap(52)); swWrap.add(sw); swWrap.add(Box.createHorizontalGlue());
+        s.add(swWrap);
+        p.add(s); p.add(gap(24));
+
+        p.add(caption("Мэдэгдэл")); p.add(gap(8));
+        Card nt = column();
         Switch notify = new Switch(false), sound = new Switch(false);
         notify.setEnabled(false); sound.setEnabled(false);
-        switchRow(s, "Мэдэгдэл", "Тун удахгүй", notify);
-        switchRow(s, "Дуу чимээ", "Тун удахгүй", sound);
-        p.add(s); p.add(gap(18));
+        notify.getAccessibleContext().setAccessibleName("Мэдэгдэл"); sound.getAccessibleContext().setAccessibleName("Дуу чимээ");
+        nt.add(settingRow("bell", "Мэдэгдэл", "Тун удахгүй", notify)); sep(nt);
+        nt.add(settingRow("sound", "Дуу чимээ", "Тун удахгүй", sound));
+        p.add(nt); p.add(gap(24));
+
+        if (admin) {
+            p.add(caption("Өгөгдөл")); p.add(gap(8));
+            Card d = column();
+            d.add(settingRow("download", "Хэрэглэгчдийг CSV-ээр гаргах", "Excel, Google Sheets-д нээж болно", small("Гаргах", PRIMARY, CareerExplorer::exportCsv).compact()));
+            sep(d);
+            d.add(settingRow("refresh", "Жишээ хэрэглэгчдийг сэргээх", "Устгагдсан жишээ хэрэглэгчдийг буцааж нэмнэ", small("Сэргээх", SURFACE, CareerExplorer::restoreDemo).ghost().compact()));
+            p.add(d); p.add(gap(24));
+
+            p.add(caption("Админууд")); p.add(gap(8));
+            Card ad = column();
+            for (int i = 0; i < ADMINS.length; i++) {
+                boolean meAdmin = ADMINS[i][2].equals(adminName);
+                ad.add(row(new Avatar(null, ADMINS[i][2], 42, pal(i + 2)), textPair(ADMINS[i][2], "Админ"), meAdmin ? chip("Та", SOFT, ON_SOFT) : null));
+                if (i < ADMINS.length - 1) sep(ad);
+            }
+            p.add(ad); p.add(gap(24));
+        } else {
+            p.add(caption("Бүртгэл")); p.add(gap(8));
+            Card ac = column();
+            ac.add(settingRow("edit", "Профайл засах", "Нэр, утас, нууц үгээ солих", small("Засах", SURFACE, () -> show("edit")).ghost().compact()));
+            sep(ac);
+            ac.add(settingRow("heart", "Хадгалсан", savedCount() + " бүртгэл", small("Нээх", SURFACE, () -> navigate.accept("saved")).ghost().compact()));
+            p.add(ac); p.add(gap(24));
+        }
 
         if (DEV_MODE) {
-            p.add(label("Хөгжүүлэлтийн явц", 17f, Font.BOLD, TEXT)); p.add(gap(8));
-            Card r = column();
+            p.add(caption("Хөгжүүлэлтийн явц")); p.add(gap(8));
+            Card r = column(); r.setBorder(new EmptyBorder(18, 18, 14, 18));
             String[] n = {"Нэвтрэх", "Бүртгүүлэх", "Аппын журам", "Админ самбар", "Профайл", "Нүүр хуудас", "Тохиргоо"};
-            int[] v = {100, 100, 100, 100, 100, 80, 40};
+            int[] v = {100, 100, 100, 100, 100, 90, 80};
             for (int i = 0; i < n.length; i++) r.add(new Bar(n[i], v[i]));
-            p.add(r); p.add(gap(18));
+            p.add(r); p.add(gap(24));
         }
-        p.add(label("Аппын журам", 17f, Font.BOLD, TEXT)); p.add(gap(8));
-        p.add(termsCard(TERMS + "\n\n" + APP + " v1.1 beta")); p.add(gap(18));
-        RoundButton out = button("Бүртгэлээс гарах", RED, CareerExplorer::askLogout);
-        out.setIcon(new Ico("exit", 18, Color.WHITE)); out.setIconTextGap(8);
+        p.add(caption("Аппын журам")); p.add(gap(8));
+        p.add(termsCard(TERMS + "\n\n" + APP + " " + VERSION)); p.add(gap(24));
+        RoundButton out = button(admin ? "Админаас гарах" : "Бүртгэлээс гарах", RED, CareerExplorer::askLogout).icon("exit");
         p.add(out);
-        return screen(header("Тохиргоо", null), page(p, 16, 18), null);
+        return screen(null, page(p, 28, 22, 720), null);
     }
 
     /* ───────────── Админ ───────────── */
     static JPanel adminPanel() {
+        return shell(new String[]{"dash", "users", "settings"},
+                     new String[]{"Самбар", "Хэрэглэгчид", "Тохиргоо"},
+                     new String[]{"dash", "users", "gear"},
+                     new JComponent[]{adminDash(), adminUsers(), settingsTab(true)},
+                     adminTab, k -> adminTab = k, adminName, "Админ", null);
+    }
+
+    static Card statCard(String num, String name, Color c, String icon) {
+        Card s = column(); s.setBorder(new EmptyBorder(16, 16, 18, 14));
+        s.add(new IconTile(icon, 38, alpha(c, dark ? 60 : 30), c, false)); s.add(gap(12));
+        s.add(label(num, 28f, Font.BOLD, TEXT)); s.add(label(name, 12.5f, Font.PLAIN, MUTED));
+        return s;
+    }
+
+    static JPanel adminDash() {
         JPanel p = vbox();
-        Card ac = new Card(); ac.setLayout(new BorderLayout(12, 0));
-        ac.add(new Avatar(null, adminName, 52, PRIMARY), BorderLayout.WEST);
+        TopoPanel hero = new TopoPanel(true, 28, false); hero.setLayout(new BorderLayout(16, 0));
+        hero.setBorder(new EmptyBorder(24, 24, 24, 24));
         JPanel at = vbox();
-        at.add(label("Сайн байна уу, " + adminName + "!", 17f, Font.BOLD, TEXT));
-        at.add(label("Админ эрхээр нэвтэрсэн", 12f, Font.PLAIN, MUTED));
+        at.add(chip("Админ", LIME, INK)); at.add(gap(12));
+        at.add(new Wrap("Сайн байна уу, " + adminName + "!", 26f, Font.BOLD, Color.WHITE)); at.add(gap(4));
+        at.add(label("Админ эрхээр нэвтэрсэн", 13.5f, Font.PLAIN, W(210)));
         StringBuilder an = new StringBuilder(); for (String[] a : ADMINS) an.append(an.length() == 0 ? "" : ", ").append(a[2]);
-        at.add(label("Админууд: " + an, 12f, Font.PLAIN, MUTED));
-        ac.add(at, BorderLayout.CENTER);
-        p.add(ac); p.add(gap(12));
+        at.add(label("Админууд: " + an, 13.5f, Font.PLAIN, W(210)));
+        hero.add(at, BorderLayout.CENTER);
+        hero.add(new IconTile("shield", 54, W(26), LIME, false), BorderLayout.EAST);
+        p.add(hero); p.add(gap(16));
+
         int seekers = 0, orgs = 0, banned = 0;
         for (User u : users) { if (u.role.equals("seeker")) seekers++; else orgs++; if (u.banned) banned++; }
-        String[][] st = {{"" + seekers, "Ажил хайгч"}, {"" + orgs, "Байгууллага"}, {"" + banned, "Хар жагсаалт"}};
-        Card[] stats = new Card[3];
-        for (int i = 0; i < 3; i++) {
-            stats[i] = column();
-            stats[i].add(label(st[i][0], 26f, Font.BOLD, i == 2 ? RED : dark ? new Color(0xB4ABFF) : PRIMARY));
-            stats[i].add(label(st[i][1], 12f, Font.PLAIN, MUTED));
-        }
-        p.add(grid(3, stats)); p.add(gap(16));
+        JPanel stats = rgrid(170, 12, 4);
+        stats.add(statCard("" + users.size(), "Нийт хэрэглэгч", PRIMARY, "users"));
+        stats.add(statCard("" + seekers, "Ажил хайгч", BLUE, "briefcase"));
+        stats.add(statCard("" + orgs, "Байгууллага", VIOLET, "building"));
+        stats.add(statCard("" + banned, "Хар жагсаалт", RED, "ban"));
+        p.add(stats); p.add(gap(16));
 
+        JPanel two = rgrid(340, 12, 2);
+        Card ratio = column();
+        ratio.add(label("Бүртгэлийн харьцаа", 15.5f, Font.BOLD, TEXT)); ratio.add(gap(14));
+        ratio.add(new Ratio(new int[]{seekers, orgs}, new Color[]{BLUE, VIOLET}, new String[]{"Ажил хайгч", "Байгууллага"}));
+        ratio.add(gap(8));
+        ratio.add(new Ratio(new int[]{users.size() - banned, banned}, new Color[]{GREEN, RED}, new String[]{"Идэвхтэй", "Хориотой"}));
+        ratio.add(gap(10));
+        ratio.add(grid(2, small("Хэрэглэгчид", SURFACE, () -> navigate.accept("users")).ghost().icon("users"),
+                          small("CSV гаргах", PRIMARY, CareerExplorer::exportCsv).icon("download")));
+        two.add(ratio);
+
+        Card recent = column();
+        recent.add(label("Сүүлд нэмэгдсэн", 15.5f, Font.BOLD, TEXT)); recent.add(gap(12));
+        int shown = 0;
+        for (int i = users.size() - 1; i >= 0 && shown < 5; i--, shown++) {
+            User u = users.get(i); boolean org = "org".equals(u.role);
+            JPanel tx = vbox(); tx.add(label(u.name, 14f, Font.BOLD, TEXT)); tx.add(label((org ? "Байгууллага" : "Ажил хайгч") + " · " + u.phone, 12f, Font.PLAIN, MUTED));
+            IconBtn open = new IconBtn("next", 18, MUTED, "Дэлгэрэнгүй", () -> adminUserDialog(u));
+            recent.add(row(new Avatar(u.photo, u.name, 38, pal(i)), tx, open));
+            if (shown < 4 && i > 0) recent.add(gap(10));
+        }
+        if (users.isEmpty()) recent.add(label("Хэрэглэгч алга.", 13f, Font.PLAIN, MUTED));
+        two.add(recent);
+        p.add(two);
+        return screen(null, page(p, 22, 22, 1080), null);
+    }
+
+    static String adminQuery = "";
+    static int adminFilter = 0;
+
+    static JPanel adminUsers() {
+        JPanel p = vbox();
+        p.add(pageTitle("Хэрэглэгчид", "Хайх, хориглох, нууц үг шинэчлэх, устгах")); p.add(gap(20));
         Field search = new Field("Хэрэглэгч хайх", "Нэр эсвэл утас…", adminQuery, false, "search");
         p.add(search);
         String[] filterNames = {"Бүгд", "Хайгч", "Байгууллага", "Хориотой"};
@@ -1535,63 +2339,117 @@ public class CareerExplorer {
             adminQuery = search.text();
             for (int i = 0; i < 4; i++) {
                 if (i == adminFilter) filters[i].style(PRIMARY, Color.WHITE).outline = null;
-                else filters[i].ghost();
+                else filters[i].style(FIELD, MUTED).outline = null;
             }
             fillAdmin(list);
         };
         for (int i = 0; i < 4; i++) {
             final int k = i;
-            filters[i] = small(filterNames[i], SURFACE, () -> { adminFilter = k; refresh.run(); });
+            filters[i] = small(filterNames[i], FIELD, () -> { adminFilter = k; refresh.run(); });
+            filters[i].setBorder(new EmptyBorder(9, 4, 9, 4));
         }
-        p.add(grid(4, filters)); p.add(gap(12)); p.add(list);
+        JPanel seg = grid(4, filters);
+        ((GridLayout) seg.getLayout()).setHgap(6);
+        p.add(seg); p.add(gap(16)); p.add(list);
         onChange(search.in, refresh);
         refresh.run();
-
-        RoundButton out = button("Гарах", SURFACE, () -> { adminQuery = ""; adminFilter = 0; askLogout(); }).ghost();
-        JPanel bottom = new JPanel(new BorderLayout()); bottom.setBackground(SURFACE);
-        bottom.setBorder(BorderFactory.createCompoundBorder(new MatteBorder(1, 0, 0, 0, LINE), new EmptyBorder(10, 18, 12, 18)));
-        bottom.add(out);
-        return screen(header("Админ самбар", null), page(p, 16, 18), bottom);
+        return screen(null, page(p, 28, 22, 1080), null);
     }
-
-    static String adminQuery = "";
-    static int adminFilter = 0;
 
     static void fillAdmin(JPanel list) {
         list.removeAll();
+        JPanel g = rgrid(330, 12);
         int n = 0;
         String q = adminQuery.toLowerCase(Locale.ROOT);
         for (User u : users) {
             boolean org = u.role.equals("org");
             if ((adminFilter == 1 && org) || (adminFilter == 2 && !org) || (adminFilter == 3 && !u.banned)) continue;
             if (!(u.name + " " + u.phone).toLowerCase(Locale.ROOT).contains(q)) continue;
-            Card c = new Card(); c.setLayout(new BorderLayout(12, 10));
-            c.add(new Avatar(u.photo, u.name, 44, PALETTE[n++ % PALETTE.length]), BorderLayout.WEST);
+            Card c = new Card(); c.setLayout(new BorderLayout(0, 14)); c.setBorder(new EmptyBorder(16, 16, 18, 14));
+            if (u.banned) c.fill = dark ? new Color(0x2A1820) : new Color(0xFFF4F3);
             JPanel tx = vbox();
-            tx.add(label(u.name, 14f, Font.BOLD, TEXT));
-            tx.add(label((org ? "Байгууллага" : "Ажил хайгч") + " · " + u.phone, 12f, Font.PLAIN, MUTED));
-            if (u.banned) tx.add(label("Хар жагсаалтад байна", 12f, Font.BOLD, RED));
-            c.add(tx, BorderLayout.CENTER);
+            tx.add(label(u.name, 15f, Font.BOLD, TEXT)); tx.add(gap(3));
+            JLabel meta = label((org ? "Байгууллага" : "Ажил хайгч") + " · " + u.phone, 12.5f, Font.PLAIN, MUTED);
+            meta.setIcon(new Ico(org ? "building" : "briefcase", 14, MUTED)); meta.setIconTextGap(5);
+            tx.add(meta);
+            if (u.banned) { tx.add(gap(6)); tx.add(chip("Хар жагсаалтад байна", alpha(RED, dark ? 70 : 28), dark ? new Color(0xFCA5A5) : RED)); }
+            c.add(row(new Avatar(u.photo, u.name, 46, pal(n++)), tx, new IconTile("next", 30, FIELD, MUTED, true)), BorderLayout.NORTH);
             RoundButton ban = small(u.banned ? "Хоригоос гаргах" : "Хориглох", u.banned ? GREEN : SURFACE, () -> {
                 if (!u.banned && !confirm("Хориглох уу?", "\"" + u.name + "\" нэвтрэх боломжгүй болно.", "Хориглох", RED)) return;
                 u.banned = !u.banned;
                 if (!save()) u.banned = !u.banned;
-                show("admin");
+                adminTab = "users"; show("admin");
             });
-            if (!u.banned) ban.ghost();
+            if (u.banned) ban.icon("check"); else ban.ghost().icon("ban");
             RoundButton del = small("Устгах", SURFACE, () -> {
                 if (confirm("Устгах уу?", "\"" + u.name + "\"-г бүр мөсөн устгана. Буцаах боломжгүй.", "Устгах", RED)) {
                     int at = users.indexOf(u);
                     users.remove(u);
                     if (!save()) users.add(at, u);
-                    show("admin");
+                    adminTab = "users"; show("admin");
                 }
             }).ghost();
-            del.style(SURFACE, RED);
+            del.style(SURFACE, RED).icon("trash");
             c.add(grid(2, ban, del), BorderLayout.SOUTH);
-            list.add(c); list.add(gap(8));
+            clickable(c, () -> adminUserDialog(u));
+            g.add(c);
         }
-        if (n == 0) list.add(label("Тохирох хэрэглэгч алга.", 13f, Font.PLAIN, MUTED));
+        if (n == 0) list.add(emptyState("users", "Тохирох хэрэглэгч алга."));
+        else list.add(g);
         list.revalidate(); list.repaint();
+    }
+
+    /** Админд зориулсан хэрэглэгчийн дэлгэрэнгүй + түр нууц үг үүсгэх. */
+    static void adminUserDialog(User u) {
+        boolean org = "org".equals(u.role);
+        JPanel b = vbox();
+        b.add(centered(new Avatar(u.photo, u.name, 72, PRIMARY))); b.add(gap(12));
+        b.add(centered(label(u.name, 19f, Font.BOLD, TEXT))); b.add(gap(6));
+        JPanel chips = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 0)) { @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); } };
+        chips.setOpaque(false); chips.setAlignmentX(Component.LEFT_ALIGNMENT);
+        chips.add(chip(org ? "Байгууллага" : "Ажил хайгч", SOFT, ON_SOFT));
+        if (u.banned) chips.add(chip("Хар жагсаалт", alpha(RED, 30), RED));
+        b.add(chips); b.add(gap(18));
+        infoRow(b, "phone", "Утас", u.phone);
+        if (org) { infoRow(b, "user", "Холбоо барих хүн", u.contact); infoRow(b, "pin", "Байршил", u.location); }
+        else infoRow(b, "id", "Регистр", u.regno);
+        infoRow(b, "doc", "Журам зөвшөөрсөн", u.termsOk ? "Тийм" : "Үгүй");
+        if (!dialog("Хэрэглэгч", b, "Нууц үг шинэчлэх", PRIMARY, "Хаах")) return;
+        if (!confirm("Нууц үг шинэчлэх үү?", "\"" + u.name + "\"-д шинэ түр нууц үг үүснэ. Хуучин нууц үг ажиллахаа болино.", "Шинэчлэх", PRIMARY)) return;
+        String oldSalt = u.salt, oldHash = u.hash;
+        String temp = String.format("%06d", new SecureRandom().nextInt(1_000_000));
+        u.salt = UUID.randomUUID().toString(); u.hash = hash(temp, u.salt);
+        if (!save()) { u.salt = oldSalt; u.hash = oldHash; return; }
+        try { Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(temp), null); } catch (IllegalStateException ignored) { }
+        info("Түр нууц үг: " + temp, "\"" + u.name + "\"-ийн шинэ нууц үг санах ойд хуулагдлаа. Хэрэглэгчид дамжуулж, нэвтэрсний дараа Профайл засах хэсгээс солихыг сануулна уу.");
+    }
+
+    static String csv(String s) {
+        if (s == null) return "";
+        return s.contains(",") || s.contains("\"") || s.contains("\n") ? "\"" + s.replace("\"", "\"\"") + "\"" : s;
+    }
+    /** Хэрэглэгчдийн жагсаалтыг CSV файл болгон гаргана (нууц үгийн мэдээлэлгүй). */
+    static void exportCsv() {
+        File f = new File("careerexplorer_users_export.csv");
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
+            w.write('﻿'); // Excel кирилл үсгийг зөв таних
+            w.write("Төрөл,Нэр,Утас,Регистр,Холбоо барих,Байршил,Хориотой,Журам зөвшөөрсөн\r\n");
+            for (User u : users)
+                w.write(String.join(",", "org".equals(u.role) ? "Байгууллага" : "Ажил хайгч", csv(u.name), csv(u.phone), csv(u.regno),
+                        csv(u.contact), csv(u.location), u.banned ? "Тийм" : "Үгүй", u.termsOk ? "Тийм" : "Үгүй") + "\r\n");
+        } catch (IOException e) {
+            e.printStackTrace(); info("Алдаа", "CSV файл үүсгэж чадсангүй.\nФолдерын бичих эрхийг шалгана уу."); return;
+        }
+        if (dialog(APP, message("CSV файл бэлэн", users.size() + " хэрэглэгчийг гаргалаа.\n" + f.getAbsolutePath()), "Хавтас нээх", PRIMARY, "Хаах")) {
+            try { Desktop.getDesktop().open(f.getAbsoluteFile().getParentFile()); }
+            catch (Exception e) { info("Хавтас нээгдсэнгүй", f.getAbsoluteFile().getParent()); }
+        }
+    }
+    static void restoreDemo() {
+        if (!confirm("Жишээ хэрэглэгчдийг сэргээх үү?", "Устгагдсан жишээ хэрэглэгчдийг (нууц үг: 123456) буцааж нэмнэ. Бусад хэрэглэгчид өөрчлөгдөхгүй.", "Сэргээх", PRIMARY)) return;
+        int before = users.size();
+        FLAG.delete(); seedDemo();
+        toast((users.size() - before) + " жишээ хэрэглэгч нэмэгдлээ");
+        adminTab = "settings"; show("admin");
     }
 }
