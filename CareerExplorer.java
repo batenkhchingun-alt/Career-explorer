@@ -1528,7 +1528,7 @@ public class CareerExplorer {
         for (int i = 1; i < 4; i++) { hero.add(glassFeature(fi[i - 1], Slides.T[i].replace("\n", " "), Slides.S[i].replace("\n", " "))); hero.add(gap(12)); }
         int orgs = 0, seekers = 0; for (User u : users) if (!u.banned) { if ("org".equals(u.role)) orgs++; else seekers++; }
         hero.add(gap(14));
-        hero.add(label(orgs + " байгууллага · " + seekers + " ажил хайгч бүртгэлтэй", 13.5f, Font.BOLD, LIME));
+       
 
         // Лого, нэр
         JPanel brand = vbox();
