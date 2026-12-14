@@ -55,24 +55,35 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.ObjectInputStream;
-import java.io.ObjectOutputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Serializable;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.Period;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -96,7 +107,6 @@ import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JLayeredPane;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollBar;
@@ -134,14 +144,34 @@ import javax.swing.text.DocumentFilter;
 @SuppressWarnings("serial")
 public class CareerExplorer {
 
-    static final String APP = "CareerExplorer", VERSION = "v2.0 beta";
+    static final String APP = "CareerExplorer", VERSION = "v2.2 beta (MySQL)";
 
-    static final String[][] ADMINS = {
-        {"90028299", "12345678", "Pro agaa"},
-        {"95558748", "10203040", "Suga batsaan"}};
+    /** Аппын хавтас (CareerExplorer.java байгаа газар). VS Code-ийн Run товч, PowerShell аль алинаас
+     *  ажиллуулсан ч тохиргоо, зураг, драйвер нэг хавтаснаас уншигдана. */
+    static final File HOME = findHome();
+    static File findHome() {
+        File cwd = new File(System.getProperty("user.dir")).getAbsoluteFile();
+        if (new File(cwd, "CareerExplorer.java").exists()) return cwd;
+        File sub = new File(cwd, "Career-explorer");
+        if (new File(sub, "CareerExplorer.java").exists()) return sub;
+        try {
+            File loc = new File(CareerExplorer.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            for (File d = loc; d != null; d = d.getParentFile()) if (new File(d, "CareerExplorer.java").exists()) return d;
+        } catch (Exception ignored) { }
+        return cwd;
+    }
+    static File appFile(String name) { File f = new File(name); return f.isAbsolute() ? f : new File(HOME, name); }
+
+    /** Анхны админууд (утас, нууц үг, нэр): admins хүснэгт хоосон үед л нэмэгдэнэ. */
+    static final String[][] DEFAULT_ADMINS = {
+        {"90028299", "12345678", "Vanya"},
+        {"95558748", "10203040", "Chingun"}};
+    static class Admin { int id; String name, phone, salt, hash; }
+    static List<Admin> admins = new ArrayList<>();
     static boolean isAdmin;
     static String adminName = "";
-    static boolean isAdminPhone(String ph) { for (String[] a : ADMINS) if (a[0].equals(ph)) return true; return false; }
+    static int adminId;
+    static boolean isAdminPhone(String ph) { for (Admin a : admins) if (a.phone.equals(ph)) return true; return false; }
 
     static final boolean DEV_MODE = true;
 
@@ -187,7 +217,7 @@ public class CareerExplorer {
     static final Color W(int a) { return new Color(255, 255, 255, a); }
 
     /* ───────────── Тохиргоо (сэдэв + цонхны хэмжээ) ───────────── */
-    static final File SETTINGS = new File("careerexplorer_settings.properties");
+    static final File SETTINGS = appFile("careerexplorer_settings.properties");
     static final Properties settings = new Properties();
     static void loadSettings() {
         if (SETTINGS.exists()) try (InputStream in = new FileInputStream(SETTINGS)) { settings.load(in); }
@@ -213,52 +243,24 @@ public class CareerExplorer {
     static Font F = new Font("Segoe UI", Font.PLAIN, 14);
     static Font font(int style, float size) { return F.deriveFont(style, size); }
 
-    /* ───────────── Өгөгдөл ───────────── */
+    /* ───────────── Өгөгдөл ─────────────
+     * Бүх өгөгдөл MySQL-д хадгалагдана. users жагсаалт нь өгөгдлийн сангаас уншсан санах ой дахь хуулбар
+     * бөгөөд дэлгэц солигдох бүрт (show) дахин уншигдана. */
     static class User implements Serializable {
-        private static final long serialVersionUID = 3L;
+        private static final long serialVersionUID = 3L;   // хуучин .dat файлыг уншихад хэрэгтэй
         String role, name, phone, regno, photo, contact, location, salt, hash;
         boolean banned, termsOk;
-        /** v2: хадгалсан хэрэглэгчдийн утасны дугаар (хуучин файлд null байна). */
-        ArrayList<String> saved;
+        ArrayList<String> saved;            // зөвхөн хуучин .dat файлаас шилжүүлэхэд
+        transient int id;                   // users.user_id
+        transient Set<Integer> savedIds;    // saved_users
+        transient Integer interestId;       // ажил хайгчийн сонирхож буй мэргэжил
+        transient Integer professionId;     // байгууллагын туршилт явуулдаг мэргэжил
+        transient int slots = 1;            // байгууллагын туршилтын суудал
     }
-    static final File DB = new File("careerexplorer_users.dat"), FLAG = new File("careerexplorer_seeded.flag"), PHOTOS = new File("photos");
+    static final File LEGACY = appFile("careerexplorer_users.dat"), PHOTOS = appFile("photos");
     static List<User> users = new ArrayList<>();
     static User me;
     static String startTab = "home", adminTab = "dash";
-    static String loadWarning;
-
-    @SuppressWarnings("unchecked")
-    static void load() {
-        users = new ArrayList<>();
-        if (DB.exists()) {
-            try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(DB))) { users = (List<User>) in.readObject(); }
-            catch (Exception e) {
-                // Гэмтсэн файлыг дарж бичихээс өмнө нөөцөлж авна
-                File bak = new File(DB.getPath() + "." + System.currentTimeMillis() + ".bak");
-                try {
-                    Files.copy(DB.toPath(), bak.toPath());
-                    loadWarning = "Хэрэглэгчийн файлыг уншиж чадсангүй.\nНөөц хуулбар: " + bak.getName();
-                } catch (IOException ex) {
-                    throw new IllegalStateException("Өгөгдлийн файлыг уншиж, нөөцөлж чадсангүй", ex);
-                }
-                FLAG.delete();
-            }
-        }
-        seedDemo();
-    }
-
-    static boolean save() {
-        File tmp = new File(DB.getPath() + ".tmp");
-        try {
-            try (ObjectOutputStream out = new ObjectOutputStream(new FileOutputStream(tmp))) { out.writeObject(users); }
-            Files.move(tmp.toPath(), DB.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            return true;
-        } catch (IOException e) {
-            e.printStackTrace();
-            if (frame != null) info("Алдаа", "Мэдээллийг диск рүү хадгалж чадсангүй.\nФолдерын бичих эрхийг шалгана уу.");
-            return false;
-        }
-    }
 
     static String hash(String pass, String salt) {
         try {
@@ -269,39 +271,588 @@ public class CareerExplorer {
             return s.toString();
         } catch (Exception e) { throw new RuntimeException(e); }
     }
+    static String newSalt() { return UUID.randomUUID().toString(); }
     static String copyPhoto(File src) throws IOException {
         Files.createDirectories(PHOTOS.toPath());
-        Path dst = PHOTOS.toPath().resolve(System.currentTimeMillis() + "_" + src.getName());
-        Files.copy(src.toPath(), dst);
-        return dst.toString();
+        String name = System.currentTimeMillis() + "_" + src.getName();
+        Files.copy(src.toPath(), PHOTOS.toPath().resolve(name));
+        return "photos" + File.separator + name;   
     }
     static User byPhone(String ph) { for (User u : users) if (u.phone.equals(ph)) return u; return null; }
+    static User byId(int id) { for (User u : users) if (u.id == id) return u; return null; }
 
     static boolean validPhone(String ph) { return ph.matches("\\d{8}"); }
     static boolean validReg(String r) { return r.matches("[А-ЯӨҮЁA-Z]{2}\\d{8}"); }
 
-    static void seedDemo() {
-        if (DB.exists() && FLAG.exists()) return;
-        String[][] orgs = {
-            {"Алтан Булаг Кафе", "Сарнай", "Сүхбаатар дүүрэг, 1-р хороо", "99110001"},
-            {"Гоё Дизайн Студио", "Тэмүүлэн", "Хан-Уул дүүрэг, Зайсан", "99110002"},
-            {"Монгол Тех ХХК", "Бат-Эрдэнэ", "Сүхбаатар дүүрэг, Төв талбай", "99110003"},
-            {"Хөх Тэнгэр Ферм", "Алтанцэцэг", "Төв аймаг, Зуунмод", "99110004"},
-            {"Ирээдүй Сургалтын Төв", "Мөнхбат", "Баянзүрх дүүрэг, 13-р хороолол", "99110005"}};
-        String[][] people = {
-            {"Билгүүн", "УБ90010101", "99220001"}, {"Сарангэрэл", "ЧЭ95020202", "99220002"},
-            {"Төгөлдөр", "УВ98030303", "99220003"}, {"Оюунчимэг", "ЖА00040404", "99220004"},
-            {"Ганзориг", "ДА02050505", "99220005"}};
-        for (String[] o : orgs) if (byPhone(o[3]) == null) {
-            User u = new User(); u.role = "org"; u.name = o[0]; u.contact = o[1]; u.location = o[2]; u.phone = o[3];
-            u.salt = UUID.randomUUID().toString(); u.hash = hash("123456", u.salt); users.add(u);
+    static final String[][] DEMO_ORGS = {
+        {"Алтан Булаг Кафе", "Сарнай", "Сүхбаатар дүүрэг, 1-р хороо", "99110001"},
+        {"Гоё Дизайн Студио", "Тэмүүлэн", "Хан-Уул дүүрэг, Зайсан", "99110002"},
+        {"Монгол Тех ХХК", "Бат-Эрдэнэ", "Сүхбаатар дүүрэг, Төв талбай", "99110003"},
+        {"Хөх Тэнгэр Ферм", "Алтанцэцэг", "Төв аймаг, Зуунмод", "99110004"},
+        {"Ирээдүй Сургалтын Төв", "Мөнхбат", "Баянзүрх дүүрэг, 13-р хороолол", "99110005"}};
+    static final String[][] DEMO_PEOPLE = {
+        {"Билгүүн", "УБ90010101", "99220001"}, {"Сарангэрэл", "ЧЭ95020202", "99220002"},
+        {"Төгөлдөр", "УВ98030303", "99220003"}, {"Оюунчимэг", "ЖА00040404", "99220004"},
+        {"Ганзориг", "ДА02050505", "99220005"}};
+
+    /* ───────────── MySQL өгөгдлийн сан ─────────────
+     * Ажиллуулахад MySQL Connector/J (mysql-connector-j-*.jar) хэрэгтэй:
+     *   javac -encoding UTF-8 -d build CareerExplorer.java
+     *   java -cp "build;lib/*" CareerExplorer          (Windows)
+     *   java -cp "build:lib/*" CareerExplorer          (macOS / Linux)
+     * Өгөгдлийн сан, хүснэгтүүд байхгүй бол апп өөрөө үүсгэнэ. */
+    static class Db {
+        static final File CONF = appFile("careerexplorer_db.properties");
+        static String host = "localhost", port = "3306", name = "careerexplorer_db", user = "root", pass = "";
+        static Connection con;
+
+        static final String[] SCHEMA = {
+            "CREATE TABLE IF NOT EXISTS admins ("
+          + " admin_id INT AUTO_INCREMENT PRIMARY KEY,"
+          + " name VARCHAR(100) NOT NULL,"
+          + " phone CHAR(8) NOT NULL UNIQUE,"
+          + " password_salt VARCHAR(36) NOT NULL,"
+          + " password_hash CHAR(64) NOT NULL,"
+          + " created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS users ("
+          + " user_id INT AUTO_INCREMENT PRIMARY KEY,"
+          + " role ENUM('seeker','org') NOT NULL,"
+          + " name VARCHAR(100) NOT NULL,"
+          + " phone CHAR(8) NOT NULL UNIQUE,"
+          + " password_salt VARCHAR(36) NOT NULL,"
+          + " password_hash CHAR(64) NOT NULL,"
+          + " photo_path VARCHAR(255) NULL,"
+          + " terms_accepted BOOLEAN NOT NULL DEFAULT FALSE,"
+          + " is_banned BOOLEAN NOT NULL DEFAULT FALSE,"
+          + " created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS seekers ("
+          + " user_id INT PRIMARY KEY,"
+          + " regno VARCHAR(10) NOT NULL,"
+          + " FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS organizations ("
+          + " user_id INT PRIMARY KEY,"
+          + " contact_person VARCHAR(100) NOT NULL,"
+          + " location VARCHAR(255) NOT NULL,"
+          + " FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS saved_users ("
+          + " user_id INT NOT NULL,"
+          + " saved_user_id INT NOT NULL,"
+          + " created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+          + " PRIMARY KEY (user_id, saved_user_id),"
+          + " FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE,"
+          + " FOREIGN KEY (saved_user_id) REFERENCES users (user_id) ON DELETE CASCADE"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS professions ("
+          + " profession_id INT AUTO_INCREMENT PRIMARY KEY,"
+          + " name VARCHAR(100) NOT NULL UNIQUE,"
+          + " category VARCHAR(60) NOT NULL DEFAULT ''"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS trials ("
+          + " trial_id INT AUTO_INCREMENT PRIMARY KEY,"
+          + " seeker_id INT NOT NULL,"
+          + " org_id INT NOT NULL,"
+          + " profession_id INT NULL,"
+          + " trial_date DATE NOT NULL,"
+          + " status ENUM('requested','accepted','completed','cancelled') NOT NULL DEFAULT 'requested',"
+          + " rating TINYINT NULL,"
+          + " hired BOOLEAN NOT NULL DEFAULT FALSE,"
+          + " created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+          + " INDEX idx_trials_date (trial_date),"
+          + " FOREIGN KEY (seeker_id) REFERENCES users (user_id) ON DELETE CASCADE,"
+          + " FOREIGN KEY (org_id) REFERENCES users (user_id) ON DELETE CASCADE,"
+          + " FOREIGN KEY (profession_id) REFERENCES professions (profession_id) ON DELETE SET NULL"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+            "CREATE TABLE IF NOT EXISTS news ("
+          + " news_id INT AUTO_INCREMENT PRIMARY KEY,"
+          + " title VARCHAR(150) NOT NULL,"
+          + " body TEXT NOT NULL,"
+          + " audience ENUM('all','seeker','org') NOT NULL DEFAULT 'all',"
+          + " admin_id INT NULL,"
+          + " created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+          + " FOREIGN KEY (admin_id) REFERENCES admins (admin_id) ON DELETE SET NULL"
+          + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        };
+        /** Хуучин хүснэгтэд шинэ багана нэмнэ (байхгүй бол л). */
+        static void addColumn(Statement st, String table, String col, String ddl, String fk) throws SQLException {
+            try (ResultSet r = st.executeQuery("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+                    + " AND TABLE_NAME = '" + table + "' AND COLUMN_NAME = '" + col + "'")) {
+                r.next(); if (r.getInt(1) > 0) return;
+            }
+            st.execute("ALTER TABLE " + table + " ADD COLUMN " + ddl);
+            if (fk != null) st.execute("ALTER TABLE " + table + " ADD " + fk);
         }
-        for (String[] s : people) if (byPhone(s[2]) == null) {
-            User u = new User(); u.role = "seeker"; u.name = s[0]; u.regno = s[1]; u.phone = s[2];
-            u.salt = UUID.randomUUID().toString(); u.hash = hash("123456", u.salt); users.add(u);
+
+        static void loadConf() {
+            Properties p = new Properties();
+            if (CONF.exists()) try (InputStream in = new FileInputStream(CONF)) { p.load(in); }
+            catch (IOException | IllegalArgumentException e) { e.printStackTrace(); }
+            host = p.getProperty("host", host); port = p.getProperty("port", port); name = p.getProperty("database", name);
+            user = p.getProperty("user", user); pass = p.getProperty("password", pass);
         }
-        save();
-        try { FLAG.createNewFile(); } catch (IOException e) { }
+        static void saveConf() {
+            Properties p = new Properties();
+            p.setProperty("host", host); p.setProperty("port", port); p.setProperty("database", name);
+            p.setProperty("user", user); p.setProperty("password", pass);
+            try (OutputStream out = new FileOutputStream(CONF)) { p.store(out, APP + " - MySQL connection"); }
+            catch (IOException e) { e.printStackTrace(); }
+        }
+        static Boolean driverOk;
+        /** MySQL драйвер: classpath-д байвал түүнийг, үгүй бол аппын lib хавтас дахь mysql-connector-j-*.jar-ыг өөрөө ачаална. */
+        static boolean driverFound() {
+            if (driverOk != null) return driverOk;
+            try { Class.forName("com.mysql.cj.jdbc.Driver"); return driverOk = true; } catch (ClassNotFoundException ignored) { }
+            File[] jars = appFile("lib").listFiles((d, n) -> n.toLowerCase(Locale.ROOT).startsWith("mysql-connector") && n.toLowerCase(Locale.ROOT).endsWith(".jar"));
+            if (jars != null) for (File jar : jars) {
+                try {
+                    java.net.URLClassLoader cl = new java.net.URLClassLoader(new java.net.URL[]{jar.toURI().toURL()}, CareerExplorer.class.getClassLoader());
+                    java.sql.Driver d = (java.sql.Driver) Class.forName("com.mysql.cj.jdbc.Driver", true, cl).getDeclaredConstructor().newInstance();
+                    DriverManager.registerDriver(new DriverShim(d));
+                    return driverOk = true;
+                } catch (Exception | LinkageError e) { e.printStackTrace(); }
+            }
+            return driverOk = false;
+        }
+        /** DriverManager нь өөр ClassLoader-ийн драйверийг шууд хүлээж авдаггүй тул ороож бүртгэнэ. */
+        static class DriverShim implements java.sql.Driver {
+            final java.sql.Driver d;
+            DriverShim(java.sql.Driver d) { this.d = d; }
+            @Override public Connection connect(String url, Properties info) throws SQLException { return d.connect(url, info); }
+            @Override public boolean acceptsURL(String url) throws SQLException { return d.acceptsURL(url); }
+            @Override public java.sql.DriverPropertyInfo[] getPropertyInfo(String url, Properties info) throws SQLException { return d.getPropertyInfo(url, info); }
+            @Override public int getMajorVersion() { return d.getMajorVersion(); }
+            @Override public int getMinorVersion() { return d.getMinorVersion(); }
+            @Override public boolean jdbcCompliant() { return d.jdbcCompliant(); }
+            @Override public java.util.logging.Logger getParentLogger() throws java.sql.SQLFeatureNotSupportedException { return d.getParentLogger(); }
+        }
+        static String describe() { return user + "@" + host + ":" + port + "/" + name; }
+        static void close() { if (con != null) try { con.close(); } catch (SQLException ignored) { } con = null; }
+
+        /** Холбогдоод өгөгдлийн сан, хүснэгтүүдийг (байхгүй бол) үүсгэнэ. */
+        static String url(String db) {
+            return "jdbc:mysql://" + host + ":" + port + "/" + db + "?useUnicode=true&characterEncoding=UTF-8"
+                 + "&useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000";
+        }
+        static void connect() throws SQLException {
+            close();
+            // 1) Сервертэй холбогдож өгөгдлийн санг (байхгүй бол) үүсгэнэ
+            try (Connection c0 = DriverManager.getConnection(url(""), user, pass); Statement st = c0.createStatement()) {
+                st.execute("CREATE DATABASE IF NOT EXISTS `" + name + "` CHARACTER SET utf8mb4");
+            }
+            // 2) Тухайн өгөгдлийн сан руу шууд холбогдож, хүснэгтүүдийг (байхгүй бол) үүсгэнэ
+            Connection c = DriverManager.getConnection(url(name), user, pass);
+            try (Statement st = c.createStatement()) {
+                st.execute("USE `" + name + "`");
+                for (String sql : SCHEMA) st.execute(sql);
+                addColumn(st, "seekers", "interest_id", "interest_id INT NULL",
+                        "CONSTRAINT fk_seekers_interest FOREIGN KEY (interest_id) REFERENCES professions (profession_id) ON DELETE SET NULL");
+                addColumn(st, "organizations", "profession_id", "profession_id INT NULL",
+                        "CONSTRAINT fk_org_profession FOREIGN KEY (profession_id) REFERENCES professions (profession_id) ON DELETE SET NULL");
+                addColumn(st, "organizations", "slots", "slots INT NOT NULL DEFAULT 1", null);
+            } catch (SQLException e) { c.close(); throw e; }
+            con = c;
+        }
+        static Connection c() throws SQLException {
+            if (con == null || !con.isValid(2)) connect();
+            return con;
+        }
+        /** MySQL-ийн алдааг ойлгомжтой мессеж болгоно. */
+        static String explain(SQLException e) {
+            String st = e.getSQLState() == null ? "" : e.getSQLState();
+            if (st.startsWith("08")) return "MySQL сервертэй холбогдож чадсангүй (" + host + ":" + port + ").\n"
+                    + "MySQL Server ажиллаж байгаа эсэхийг шалгана уу (Windows: Services → MySQL80 → Start).";
+            switch (e.getErrorCode()) {
+                case 1045: return "MySQL-ийн хэрэглэгчийн нэр эсвэл нууц үг буруу байна.";
+                case 1044: case 1142: return "Энэ MySQL хэрэглэгчид өгөгдлийн сан үүсгэх эрх хүрэхгүй байна.";
+                case 1062: return "Энэ утасны дугаар бүртгэлтэй байна.";
+                default: return e.getMessage();
+            }
+        }
+        static int count(String table) throws SQLException {
+            try (Statement st = c().createStatement(); ResultSet r = st.executeQuery("SELECT COUNT(*) FROM " + table)) { r.next(); return r.getInt(1); }
+        }
+
+        static List<User> loadUsers() throws SQLException {
+            List<User> list = new ArrayList<>(); Map<Integer, User> map = new HashMap<>();
+            try (Statement st = c().createStatement();
+                 ResultSet r = st.executeQuery("SELECT u.user_id, u.role, u.name, u.phone, u.password_salt, u.password_hash, u.photo_path,"
+                         + " u.terms_accepted, u.is_banned, s.regno, o.contact_person, o.location, s.interest_id, o.profession_id, o.slots"
+                         + " FROM users u LEFT JOIN seekers s ON s.user_id = u.user_id"
+                         + " LEFT JOIN organizations o ON o.user_id = u.user_id ORDER BY u.user_id")) {
+                while (r.next()) {
+                    User u = new User();
+                    u.id = r.getInt(1); u.role = r.getString(2); u.name = r.getString(3); u.phone = r.getString(4);
+                    u.salt = r.getString(5); u.hash = r.getString(6); u.photo = r.getString(7);
+                    u.termsOk = r.getBoolean(8); u.banned = r.getBoolean(9);
+                    u.regno = r.getString(10); u.contact = r.getString(11); u.location = r.getString(12);
+                    int v = r.getInt(13); u.interestId = r.wasNull() ? null : v;
+                    v = r.getInt(14); u.professionId = r.wasNull() ? null : v;
+                    v = r.getInt(15); u.slots = r.wasNull() ? 1 : v;
+                    u.savedIds = new LinkedHashSet<>();
+                    list.add(u); map.put(u.id, u);
+                }
+            }
+            try (Statement st = c().createStatement();
+                 ResultSet r = st.executeQuery("SELECT user_id, saved_user_id FROM saved_users ORDER BY created_at")) {
+                while (r.next()) { User u = map.get(r.getInt(1)); if (u != null) u.savedIds.add(r.getInt(2)); }
+            }
+            return list;
+        }
+        static List<Admin> loadAdmins() throws SQLException {
+            List<Admin> list = new ArrayList<>();
+            try (Statement st = c().createStatement();
+                 ResultSet r = st.executeQuery("SELECT admin_id, name, phone, password_salt, password_hash FROM admins ORDER BY admin_id")) {
+                while (r.next()) {
+                    Admin a = new Admin(); a.id = r.getInt(1); a.name = r.getString(2); a.phone = r.getString(3);
+                    a.salt = r.getString(4); a.hash = r.getString(5); list.add(a);
+                }
+            }
+            return list;
+        }
+
+        /** users мөр + seekers/organizations мөрийг нэмнэ (гүйлгээгүй). u.id-г бөглөнө. */
+        static void insertRaw(Connection c, User u) throws SQLException {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO users (role, name, phone, password_salt, password_hash, photo_path, terms_accepted, is_banned) VALUES (?,?,?,?,?,?,?,?)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, u.role); ps.setString(2, u.name); ps.setString(3, u.phone);
+                ps.setString(4, u.salt); ps.setString(5, u.hash); ps.setString(6, u.photo);
+                ps.setBoolean(7, u.termsOk); ps.setBoolean(8, u.banned);
+                ps.executeUpdate();
+                try (ResultSet k = ps.getGeneratedKeys()) { k.next(); u.id = k.getInt(1); }
+            }
+            writeDetails(c, u);
+        }
+        static void writeDetails(Connection c, User u) throws SQLException {
+            if ("seeker".equals(u.role)) {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO seekers (user_id, regno, interest_id) VALUES (?, ?, ?)"
+                      + " ON DUPLICATE KEY UPDATE regno = VALUES(regno), interest_id = VALUES(interest_id)")) {
+                    bind(ps, u.id, u.regno == null ? "" : u.regno, u.interestId); ps.executeUpdate();
+                }
+            } else {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO organizations (user_id, contact_person, location, profession_id, slots) VALUES (?, ?, ?, ?, ?)"
+                      + " ON DUPLICATE KEY UPDATE contact_person = VALUES(contact_person), location = VALUES(location),"
+                      + " profession_id = VALUES(profession_id), slots = VALUES(slots)")) {
+                    bind(ps, u.id, u.contact == null ? "" : u.contact, u.location == null ? "" : u.location, u.professionId, Math.max(1, u.slots));
+                    ps.executeUpdate();
+                }
+            }
+        }
+        interface Tx { void run(Connection c) throws SQLException; }
+        /** Олон мөрийн өөрчлөлтийг нэг гүйлгээнд хийнэ: бүгд амжилттай эсвэл юу ч өөрчлөгдөхгүй. */
+        static void tx(Tx t) throws SQLException {
+            Connection c = c(); c.setAutoCommit(false);
+            try { t.run(c); c.commit(); }
+            catch (SQLException e) { c.rollback(); throw e; }
+            finally { c.setAutoCommit(true); }
+        }
+        static void insertUser(User u) throws SQLException { tx(c -> insertRaw(c, u)); }
+        static void updateUser(User u) throws SQLException {
+            tx(c -> {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE users SET name = ?, phone = ?, password_salt = ?, password_hash = ?, photo_path = ? WHERE user_id = ?")) {
+                    ps.setString(1, u.name); ps.setString(2, u.phone); ps.setString(3, u.salt); ps.setString(4, u.hash);
+                    ps.setString(5, u.photo); ps.setInt(6, u.id); ps.executeUpdate();
+                }
+                writeDetails(c, u);
+            });
+        }
+        static void bind(PreparedStatement ps, Object... args) throws SQLException {
+            for (int i = 0; i < args.length; i++) {
+                Object a = args[i];
+                if (a == null) ps.setNull(i + 1, java.sql.Types.NULL);
+                else if (a instanceof LocalDate) ps.setDate(i + 1, java.sql.Date.valueOf((LocalDate) a));
+                else if (a instanceof LocalDateTime) ps.setTimestamp(i + 1, java.sql.Timestamp.valueOf((LocalDateTime) a));
+                else ps.setObject(i + 1, a);
+            }
+        }
+        static void exec(String sql, Object... args) throws SQLException {
+            try (PreparedStatement ps = c().prepareStatement(sql)) { bind(ps, args); ps.executeUpdate(); }
+        }
+        /** SELECT-ийн мөрүүдийг Object[] болгон буцаана. */
+        static List<Object[]> rows(String sql, Object... args) throws SQLException {
+            List<Object[]> out = new ArrayList<>();
+            try (PreparedStatement ps = c().prepareStatement(sql)) {
+                bind(ps, args);
+                try (ResultSet r = ps.executeQuery()) {
+                    int n = r.getMetaData().getColumnCount();
+                    while (r.next()) { Object[] row = new Object[n]; for (int i = 0; i < n; i++) row[i] = r.getObject(i + 1); out.add(row); }
+                }
+            }
+            return out;
+        }
+        static void setTerms(int id, boolean ok) throws SQLException { exec("UPDATE users SET terms_accepted = ? WHERE user_id = ?", ok, id); }
+        static void setBanned(int id, boolean b) throws SQLException { exec("UPDATE users SET is_banned = ? WHERE user_id = ?", b, id); }
+        static void setPassword(int id, String salt, String h) throws SQLException {
+            exec("UPDATE users SET password_salt = ?, password_hash = ? WHERE user_id = ?", salt, h, id);
+        }
+        static void deleteUser(int id) throws SQLException { exec("DELETE FROM users WHERE user_id = ?", id); }
+        static void setSaved(int owner, int target, boolean on) throws SQLException {
+            if (on) exec("INSERT IGNORE INTO saved_users (user_id, saved_user_id) VALUES (?, ?)", owner, target);
+            else exec("DELETE FROM saved_users WHERE user_id = ? AND saved_user_id = ?", owner, target);
+        }
+        static boolean phoneTaken(String ph) throws SQLException {
+            try (PreparedStatement ps = c().prepareStatement(
+                    "SELECT (SELECT COUNT(*) FROM users WHERE phone = ?) + (SELECT COUNT(*) FROM admins WHERE phone = ?)")) {
+                ps.setString(1, ph); ps.setString(2, ph);
+                try (ResultSet r = ps.executeQuery()) { r.next(); return r.getInt(1) > 0; }
+            }
+        }
+        /** Админ байхгүй бол анхны хоёр админыг нэмнэ. */
+        static void seedAdmins() throws SQLException {
+            if (count("admins") > 0) return;
+            for (String[] a : DEFAULT_ADMINS) {
+                String salt = newSalt();
+                exec("INSERT INTO admins (name, phone, password_salt, password_hash) VALUES (?, ?, ?, ?)", a[2], a[0], salt, hash(a[1], salt));
+            }
+        }
+        /** Байхгүй жишээ хэрэглэгчдийг нэмнэ (нууц үг 123456). Нэмсэн тоог буцаана. */
+        static int seedDemo() throws SQLException {
+            int[] n = {0};
+            tx(c -> {
+                for (String[] o : DEMO_ORGS) if (!phoneTaken(o[3])) {
+                    User u = new User(); u.role = "org"; u.name = o[0]; u.contact = o[1]; u.location = o[2]; u.phone = o[3];
+                    u.salt = newSalt(); u.hash = hash("123456", u.salt); insertRaw(c, u); n[0]++;
+                }
+                for (String[] s : DEMO_PEOPLE) if (!phoneTaken(s[2])) {
+                    User u = new User(); u.role = "seeker"; u.name = s[0]; u.regno = s[1]; u.phone = s[2];
+                    u.salt = newSalt(); u.hash = hash("123456", u.salt); insertRaw(c, u); n[0]++;
+                }
+            });
+            return n[0];
+        }
+        /** Хуучин careerexplorer_users.dat файлыг (users хүснэгт хоосон бол) MySQL руу нэг удаа шилжүүлнэ. */
+        @SuppressWarnings("unchecked")
+        static int importLegacy() throws SQLException {
+            if (!LEGACY.exists() || count("users") > 0) return 0;
+            List<User> old;
+            try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(LEGACY))) { old = (List<User>) in.readObject(); }
+            catch (Exception e) { e.printStackTrace(); return 0; }
+            Map<String, Integer> idByPhone = new HashMap<>();
+            int[] n = {0};
+            tx(c -> {
+                for (User u : old) {
+                    if (u.phone == null || idByPhone.containsKey(u.phone) || phoneTaken(u.phone)) continue;
+                    insertRaw(c, u); idByPhone.put(u.phone, u.id); n[0]++;
+                }
+                for (User u : old) if (u.saved != null && idByPhone.containsKey(u.phone))
+                    for (String ph : u.saved) {
+                        Integer t = idByPhone.get(ph);
+                        if (t != null && t != u.id) try (PreparedStatement ps = c.prepareStatement("INSERT IGNORE INTO saved_users (user_id, saved_user_id) VALUES (?, ?)")) {
+                            ps.setInt(1, u.id); ps.setInt(2, t); ps.executeUpdate();
+                        }
+                    }
+            });
+            LEGACY.renameTo(new File(LEGACY.getPath() + ".imported"));
+            return n[0];
+        }
+
+        /* ── Мэргэжил, туршилт, мэдээ ── */
+        static List<Prof> loadProfs() throws SQLException {
+            List<Prof> list = new ArrayList<>();
+            for (Object[] r : rows("SELECT profession_id, name, category FROM professions ORDER BY name")) {
+                Prof p = new Prof(); p.id = ((Number) r[0]).intValue(); p.name = (String) r[1]; p.category = (String) r[2]; list.add(p);
+            }
+            return list;
+        }
+        static List<Trial> loadTrials(String where, Object... args) throws SQLException {
+            List<Trial> list = new ArrayList<>();
+            String sql = "SELECT t.trial_id, t.seeker_id, t.org_id, t.profession_id, us.name, uo.name, p.name, t.status, t.trial_date, t.rating, t.hired"
+                    + " FROM trials t JOIN users us ON us.user_id = t.seeker_id JOIN users uo ON uo.user_id = t.org_id"
+                    + " LEFT JOIN professions p ON p.profession_id = t.profession_id"
+                    + " WHERE " + where + " ORDER BY t.trial_date DESC, t.trial_id DESC";
+            try (PreparedStatement ps = c().prepareStatement(sql)) {
+                bind(ps, args);
+                try (ResultSet r = ps.executeQuery()) {
+                    while (r.next()) {
+                        Trial t = new Trial();
+                        t.id = r.getInt(1); t.seekerId = r.getInt(2); t.orgId = r.getInt(3);
+                        int pv = r.getInt(4); t.profId = r.wasNull() ? null : pv;
+                        t.seekerName = r.getString(5); t.orgName = r.getString(6); t.profName = r.getString(7);
+                        t.status = r.getString(8); t.date = r.getDate(9).toLocalDate();
+                        int rv = r.getInt(10); t.rating = r.wasNull() ? null : rv;
+                        t.hired = r.getBoolean(11);
+                        list.add(t);
+                    }
+                }
+            }
+            return list;
+        }
+        static void insertTrial(int seeker, int org, Integer prof, LocalDate date) throws SQLException {
+            exec("INSERT INTO trials (seeker_id, org_id, profession_id, trial_date) VALUES (?, ?, ?, ?)", seeker, org, prof, date);
+        }
+        static void setTrialStatus(int id, String status) throws SQLException { exec("UPDATE trials SET status = ? WHERE trial_id = ?", status, id); }
+        static void completeTrial(int id, boolean hired) throws SQLException {
+            exec("UPDATE trials SET status = 'completed', hired = ? WHERE trial_id = ?", hired, id);
+        }
+        static List<News> loadNews(int limit) throws SQLException {
+            List<News> list = new ArrayList<>();
+            for (Object[] r : rows("SELECT n.news_id, n.title, n.body, n.audience, n.created_at, a.name FROM news n"
+                    + " LEFT JOIN admins a ON a.admin_id = n.admin_id ORDER BY n.created_at DESC, n.news_id DESC LIMIT ?", limit)) {
+                News n = new News(); n.id = ((Number) r[0]).intValue(); n.title = (String) r[1]; n.body = (String) r[2]; n.audience = (String) r[3];
+                n.created = r[4] instanceof LocalDateTime ? (LocalDateTime) r[4] : ((java.sql.Timestamp) r[4]).toLocalDateTime();
+                n.author = (String) r[5]; list.add(n);
+            }
+            return list;
+        }
+        static void insertNews(String title, String body, String audience, int adminId) throws SQLException {
+            exec("INSERT INTO news (title, body, audience, admin_id) VALUES (?, ?, ?, ?)", title, body, audience, adminId > 0 ? adminId : null);
+        }
+        static void deleteNews(int id) throws SQLException { exec("DELETE FROM news WHERE news_id = ?", id); }
+
+        /** Шинжилгээнд зориулсан жишээ өгөгдөл: мэргэжил, нэмэлт байгууллага, ажил хайгч, туршилт, мэдээ.
+         *  professions хүснэгт хоосон үед л нэг удаа нэмэгдэнэ. Жинхэнэ хэрэглэгчдийн өгөгдөлд хүрэхгүй. */
+        static void seedAnalytics() throws SQLException {
+            if (count("professions") > 0) return;
+            String[][] P = {
+                {"Програм хангамж хөгжүүлэгч", "Мэдээллийн технологи"}, {"График дизайнер", "Урлаг, дизайн"},
+                {"Бариста, үйлчилгээ", "Үйлчилгээ"}, {"Тогооч", "Үйлчилгээ"}, {"Мал аж ахуй, ферм", "Хөдөө аж ахуй"},
+                {"Багш, сургагч", "Боловсрол"}, {"Маркетинг, SMM", "Бизнес"}, {"Нягтлан бодогч", "Санхүү"},
+                {"Сувилагч", "Эрүүл мэнд"}, {"Борлуулалтын менежер", "Бизнес"}};
+            int[] interestWeight = {18, 14, 10, 8, 4, 6, 14, 7, 9, 10};
+            Random rnd = new Random(2026);
+            LocalDate today = LocalDate.now();
+            tx(c -> {
+                Map<String, Integer> pid = new LinkedHashMap<>();
+                for (String[] p : P) {
+                    try (PreparedStatement ps = c.prepareStatement("INSERT INTO professions (name, category) VALUES (?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+                        ps.setString(1, p[0]); ps.setString(2, p[1]); ps.executeUpdate();
+                        try (ResultSet k = ps.getGeneratedKeys()) { k.next(); pid.put(p[0], k.getInt(1)); }
+                    }
+                }
+                List<String> pnames = new ArrayList<>(pid.keySet());
+                // Жишээ байгууллагуудын мэргэжил, суудал
+                String[][] orgP = {{"99110001", "Бариста, үйлчилгээ", "3"}, {"99110002", "График дизайнер", "2"},
+                        {"99110003", "Програм хангамж хөгжүүлэгч", "4"}, {"99110004", "Мал аж ахуй, ферм", "5"}, {"99110005", "Багш, сургагч", "2"}};
+                for (String[] o : orgP) try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE organizations o JOIN users u ON u.user_id = o.user_id SET o.profession_id = ?, o.slots = ? WHERE u.phone = ?")) {
+                    bind(ps, pid.get(o[1]), Integer.parseInt(o[2]), o[0]); ps.executeUpdate();
+                }
+                String[][] extra = {
+                    {"Номин Эрүүл Мэнд Төв", "Сувд", "Баянгол дүүрэг, 3-р хороо", "99110006", "Сувилагч", "3"},
+                    {"Хүннү Санхүү Групп", "Ганбат", "Сүхбаатар дүүрэг, 8-р хороо", "99110007", "Нягтлан бодогч", "2"},
+                    {"Тэнгэр Маркетинг Агентлаг", "Номин", "Чингэлтэй дүүрэг, 4-р хороо", "99110008", "Маркетинг, SMM", "3"},
+                    {"Хаан Ресторан", "Болд", "Хан-Уул дүүрэг, 15-р хороо", "99110009", "Тогооч", "4"},
+                    {"Шунхлай Трейд", "Энхжин", "Баянзүрх дүүрэг, 26-р хороо", "99110010", "Борлуулалтын менежер", "5"}};
+                for (String[] o : extra) if (!phoneTaken(o[3])) {
+                    User u = new User(); u.role = "org"; u.name = o[0]; u.contact = o[1]; u.location = o[2]; u.phone = o[3];
+                    u.professionId = pid.get(o[4]); u.slots = Integer.parseInt(o[5]); u.termsOk = true;
+                    u.salt = newSalt(); u.hash = hash("123456", u.salt); insertRaw(c, u);
+                }
+                // Жишээ ажил хайгчдын регистрийг 2000 оноос хойш төрсөн хэлбэрт засна (төрсөн огноо зөв гарахын тулд)
+                for (String[] f : new String[][]{{"99220004", "ЖА00040404", "ЖА00240404"}, {"99220005", "ДА02050505", "ДА02250505"}})
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE seekers s JOIN users u ON u.user_id = s.user_id SET s.regno = ? WHERE u.phone = ? AND s.regno = ?")) {
+                        bind(ps, f[2], f[0], f[1]); ps.executeUpdate();
+                    }
+                String[][] demoInterest = {{"99220001", "Програм хангамж хөгжүүлэгч"}, {"99220002", "График дизайнер"},
+                        {"99220003", "Тогооч"}, {"99220004", "Маркетинг, SMM"}, {"99220005", "Мал аж ахуй, ферм"}};
+                for (String[] d : demoInterest) try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE seekers s JOIN users u ON u.user_id = s.user_id SET s.interest_id = ? WHERE u.phone = ?")) {
+                    bind(ps, pid.get(d[1]), d[0]); ps.executeUpdate();
+                }
+                // Жишээ ажил хайгчид (15–32 насны)
+                String[] names = {"Анужин", "Тэмүүжин", "Номин", "Бат-Очир", "Мөнхзул", "Эрдэнэбат", "Хулан", "Саруул", "Түвшин", "Ундрам",
+                        "Ариунаа", "Билэгт", "Нандин", "Сүхбат", "Маралмаа", "Өлзий", "Энхжин", "Төрболд", "Гэрэл", "Батжаргал",
+                        "Солонго", "Хангай", "Мишээл", "Цэлмэг", "Дөлгөөн", "Ирмүүн", "Есүй", "Чингүн"};
+                String[] letters = {"УБ", "ЧЭ", "ЖА", "ДА", "УВ", "ТА", "ОР", "ХЭ", "БА", "ГО"};
+                int[] ages = {15, 16, 16, 17, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 24, 24, 25, 26, 27, 28, 29, 30, 31, 33, 35};
+                for (int i = 0; i < names.length; i++) {
+                    String ph = String.format("993300%02d", i + 1);
+                    if (phoneTaken(ph)) continue;
+                    int year = today.getYear() - ages[i] - (rnd.nextInt(3) == 0 ? 1 : 0), mm = 1 + rnd.nextInt(12), dd = 1 + rnd.nextInt(28);
+                    String reg = letters[rnd.nextInt(letters.length)] + String.format("%02d%02d%02d%02d", year % 100, year >= 2000 ? mm + 20 : mm, dd, rnd.nextInt(100));
+                    User u = new User(); u.role = "seeker"; u.name = names[i]; u.regno = reg; u.phone = ph; u.termsOk = true;
+                    u.interestId = pid.get(pnames.get(pick(rnd, interestWeight)));
+                    u.salt = newSalt(); u.hash = hash("123456", u.salt); insertRaw(c, u);
+                }
+                // Туршилтууд: зөвхөн жишээ хэрэглэгчдийн хооронд
+                List<int[]> seekers = new ArrayList<>();   // {user_id, interest_id}
+                try (Statement st = c.createStatement(); ResultSet r = st.executeQuery(
+                        "SELECT u.user_id, COALESCE(s.interest_id, 0) FROM users u JOIN seekers s ON s.user_id = u.user_id"
+                      + " WHERE u.phone LIKE '992200__' OR u.phone LIKE '993300__'")) { while (r.next()) seekers.add(new int[]{r.getInt(1), r.getInt(2)}); }
+                List<int[]> orgs = new ArrayList<>();      // {user_id, profession_id, slots}
+                try (Statement st = c.createStatement(); ResultSet r = st.executeQuery(
+                        "SELECT u.user_id, o.profession_id, o.slots FROM users u JOIN organizations o ON o.user_id = u.user_id"
+                      + " WHERE o.profession_id IS NOT NULL AND u.phone LIKE '991100__'")) { while (r.next()) orgs.add(new int[]{r.getInt(1), r.getInt(2), r.getInt(3)}); }
+                if (seekers.isEmpty() || orgs.isEmpty()) return;
+                LocalDate start = LocalDate.of(today.getYear() - 1, 1, 6), end = today.plusDays(40);
+                long span = end.toEpochDay() - start.toEpochDay();
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO trials (seeker_id, org_id, profession_id, trial_date, status, rating, hired, created_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+                    for (int i = 0; i < 190; i++) {
+                        // Сүүлийн жил илүү идэвхтэй: санамсаргүй утгын квадрат язгуураар огноог төгсгөл рүү ойртуулна
+                        LocalDate d = start.plusDays((long) (Math.sqrt(rnd.nextDouble()) * span));
+                        if (d.getDayOfWeek() == DayOfWeek.SATURDAY) d = d.plusDays(2);
+                        if (d.getDayOfWeek() == DayOfWeek.SUNDAY) d = d.plusDays(1);
+                        int[] sk = seekers.get(rnd.nextInt(seekers.size()));
+                        int[] og = null;
+                        if (rnd.nextInt(100) < 60) for (int[] o : orgs) if (o[1] == sk[1]) { og = o; break; }
+                        if (og == null) { int tot = 0; for (int[] o : orgs) tot += o[2]; int k = rnd.nextInt(tot); for (int[] o : orgs) { k -= o[2]; if (k < 0) { og = o; break; } } }
+                        String status; Integer rating = null; boolean hired = false;
+                        if (d.isBefore(today)) {
+                            int r = rnd.nextInt(100);
+                            status = r < 80 ? "completed" : r < 92 ? "cancelled" : "accepted";
+                            if (status.equals("completed")) { rating = 3 + pick(rnd, new int[]{2, 5, 6}); hired = rnd.nextInt(100) < 22; }
+                        } else status = rnd.nextBoolean() ? "requested" : "accepted";
+                        bind(ps, sk[0], og[0], og[1], d, status, rating, hired, d.minusDays(3 + rnd.nextInt(10)).atTime(9 + rnd.nextInt(9), rnd.nextInt(60)));
+                        ps.executeUpdate();
+                    }
+                }
+                String[][] news = {
+                    {"Өвлийн туршилтын хөтөлбөр эхэллээ", "12-р сарын 15-аас 2-р сарын 15 хүртэл 10 байгууллага 1 өдрийн туршилтад нийт 33 суудал зарлалаа. Сонирхсон мэргэжлээ профайлдаа сонгоод бүртгүүлээрэй.", "all"},
+                    {"Байгууллагуудад: хүсэлтээ 48 цагт шийдвэрлэнэ үү", "Ажил хайгчдын туршилтын хүсэлтийг 48 цагийн дотор зөвшөөрөх эсвэл татгалзана уу. Дууссан туршилтыг \"Дууссан\" гэж тэмдэглэхээ мартуузай.", "org"},
+                    {"Аюулгүй байдлын сануулга", "Туршилтын ажлыг зөвхөн тохиролцсон байршил, цагт хийнэ. Насанд хүрээгүй бол эцэг эх эсвэл асран хамгаалагчдаа мэдэгдээрэй.", "seeker"}};
+                int adminId = 0;
+                try (Statement st = c.createStatement(); ResultSet r = st.executeQuery("SELECT MIN(admin_id) FROM admins")) { if (r.next()) adminId = r.getInt(1); }
+                for (int i = 0; i < news.length; i++) try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO news (title, body, audience, admin_id, created_at) VALUES (?, ?, ?, ?, ?)")) {
+                    bind(ps, news[i][0], news[i][1], news[i][2], adminId > 0 ? adminId : null, LocalDateTime.now().minusDays(news.length - i));
+                    ps.executeUpdate();
+                }
+            });
+        }
+        static int pick(Random r, int[] w) { int t = 0; for (int x : w) t += x; int k = r.nextInt(t); for (int i = 0; i < w.length; i++) { k -= w[i]; if (k < 0) return i; } return w.length - 1; }
+    }
+
+    /** Өгөгдлийн сангийн үйлдэл. Алдаа гарвал мессеж харуулаад false буцаана. */
+    interface SqlJob { void run() throws SQLException; }
+    static boolean db(SqlJob j) {
+        try { j.run(); return true; }
+        catch (SQLException e) {
+            e.printStackTrace();
+            if (frame != null) info("Өгөгдлийн сан", Db.explain(e));
+            return false;
+        }
+    }
+    /** Хэрэглэгч, админуудыг өгөгдлийн сангаас дахин уншина. Амжилттай бол null, үгүй бол алдааны мессеж. */
+    static String reload() {
+        try { List<User> u = Db.loadUsers(); List<Admin> a = Db.loadAdmins(); List<Prof> pr = Db.loadProfs(); users = u; admins = a; profs = pr; return null; }
+        catch (SQLException e) { e.printStackTrace(); return Db.explain(e); }
+    }
+    static String dbError;
+    static int imported;
+    /** Холбогдох → хүснэгт үүсгэх → админ → хуучин файл шилжүүлэх → (хоосон бол) жишээ өгөгдөл. */
+    static String connectAndPrepare() {
+        try {
+            Db.connect(); Db.seedAdmins();
+            imported = Db.importLegacy();
+            if (Db.count("users") == 0) Db.seedDemo();
+            Db.seedAnalytics();
+            return null;
+        } catch (SQLException e) { e.printStackTrace(); Db.close(); return Db.explain(e); }
     }
 
     static final String TERMS =
@@ -317,17 +868,16 @@ public class CareerExplorer {
 
     /* ───────────── Хадгалсан жагсаалт ───────────── */
     static final List<Runnable> savedListeners = new ArrayList<>();
-    static boolean isSaved(User u) { return me != null && me.saved != null && me.saved.contains(u.phone); }
+    static boolean isSaved(User u) { return me != null && me.savedIds != null && me.savedIds.contains(u.id); }
     static int savedCount() {
-        if (me == null || me.saved == null) return 0;
-        int n = 0; for (String ph : me.saved) { User u = byPhone(ph); if (u != null && !u.banned) n++; } return n;
+        if (me == null || me.savedIds == null) return 0;
+        int n = 0; for (int id : me.savedIds) { User u = byId(id); if (u != null && !u.banned) n++; } return n;
     }
     static void toggleSaved(User u) {
-        if (me.saved == null) me.saved = new ArrayList<>();
-        boolean was = me.saved.remove(u.phone);
-        if (!was) me.saved.add(u.phone);
-        if (!save()) { if (was) me.saved.add(u.phone); else me.saved.remove(u.phone); return; }
-        toast(was ? "Хадгалснаас хаслаа" : "Хадгаллаа: " + u.name);
+        boolean on = !isSaved(u);
+        if (!db(() -> Db.setSaved(me.id, u.id, on))) return;
+        if (on) me.savedIds.add(u.id); else me.savedIds.remove(u.id);
+        toast(on ? "Хадгаллаа: " + u.name : "Хадгалснаас хаслаа");
         for (Runnable r : new ArrayList<>(savedListeners)) r.run();
     }
 
@@ -503,6 +1053,26 @@ public class CareerExplorer {
                     g.draw(new Ellipse2D.Double(3, 3, 18, 18)); g.draw(new Line2D.Double(12, 11, 12, 16)); g.fill(new Ellipse2D.Double(11, 7, 2, 2)); break;
                 case "compass":
                     g.draw(new Ellipse2D.Double(3, 3, 18, 18)); p.moveTo(15.5, 8.5); p.lineTo(13.2, 13.2); p.lineTo(8.5, 15.5); p.lineTo(10.8, 10.8); p.closePath(); g.draw(p); break;
+                case "db":
+                    g.draw(new Ellipse2D.Double(4, 3, 16, 5.5));
+                    p.moveTo(4, 5.75); p.lineTo(4, 18.25); p.curveTo(4, 21.5, 20, 21.5, 20, 18.25); p.lineTo(20, 5.75);
+                    p.moveTo(4, 12); p.curveTo(4, 15.25, 20, 15.25, 20, 12); g.draw(p); break;
+                case "chart":
+                    g.draw(new Line2D.Double(4, 20, 20, 20));
+                    g.draw(new RoundRectangle2D.Double(5.5, 12, 3.5, 6, 1.5, 1.5)); g.draw(new RoundRectangle2D.Double(10.5, 7, 3.5, 11, 1.5, 1.5));
+                    g.draw(new RoundRectangle2D.Double(15.5, 4, 3.5, 14, 1.5, 1.5)); break;
+                case "calendar":
+                    g.draw(new RoundRectangle2D.Double(3, 5, 18, 16, 4, 4)); g.draw(new Line2D.Double(3, 10, 21, 10));
+                    g.draw(new Line2D.Double(8, 3, 8, 7)); g.draw(new Line2D.Double(16, 3, 16, 7)); break;
+                case "star":
+                    for (int i = 0; i < 10; i++) {
+                        double a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 == 0 ? 9.5 : 4.2;
+                        if (i == 0) p.moveTo(12 + r * Math.cos(a), 12.5 + r * Math.sin(a)); else p.lineTo(12 + r * Math.cos(a), 12.5 + r * Math.sin(a));
+                    }
+                    p.closePath(); g.draw(p); break;
+                case "megaphone":
+                    p.moveTo(4, 10); p.lineTo(4, 14); p.lineTo(8, 14); p.lineTo(16, 19); p.lineTo(16, 5); p.lineTo(8, 10); p.closePath();
+                    p.moveTo(8, 14); p.lineTo(9.5, 20); p.moveTo(19, 9.5); p.quadTo(21, 12, 19, 14.5); g.draw(p); break;
                 case "x":
                     g.draw(new Line2D.Double(6, 6, 18, 18)); g.draw(new Line2D.Double(18, 6, 6, 18)); break;
                 default: break;
@@ -618,7 +1188,7 @@ public class CareerExplorer {
         Slides() {
             for (int i = 0; i < 4; i++)
                 for (String ext : new String[]{".jpg", ".png"}) {
-                    File f = new File("images/slide" + (i + 1) + ext);
+                    File f = appFile("images/slide" + (i + 1) + ext);
                     if (f.exists()) try { imgs[i] = ImageIO.read(f); } catch (IOException e) { e.printStackTrace(); }
                 }
             setPreferredSize(new Dimension(100, 220)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 220));
@@ -900,7 +1470,7 @@ public class CareerExplorer {
         Avatar(String photo, String name, int size, Color color) {
             s = size; this.color = color;
             init = name == null || name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase();
-            try { if (photo != null) img = ImageIO.read(new File(photo)); } catch (IOException e) { img = null; }
+            try { if (photo != null) img = ImageIO.read(appFile(photo)); } catch (IOException e) { img = null; }
             Dimension d = new Dimension(size, size); setPreferredSize(d); setMinimumSize(d); setMaximumSize(d);
             setAlignmentX(Component.LEFT_ALIGNMENT);
         }
@@ -1181,7 +1751,15 @@ public class CareerExplorer {
     }
     /** Гүйлгэдэг хуудас. Агуулгын өргөн max-аас хэтрэхгүй, дунд нь байрлана. */
     static JScrollPane page(JComponent content, int top, int side, int max) {
-        Page p = new Page(); p.setLayout(new BorderLayout()); p.setBorder(new EmptyBorder(top, side, top + 8, side));
+        Page p = new Page() {
+            @Override public void doLayout() {
+                // Утас шиг нарийн цонхонд хажуугийн зай багасна
+                int sd = getWidth() > 0 && getWidth() < 560 ? Math.min(side, 14) : side, tp = getWidth() > 0 && getWidth() < 560 ? Math.min(top, 16) : top;
+                Insets in = getInsets(); if (in.left != sd || in.top != tp) setBorder(new EmptyBorder(tp, sd, tp + 8, sd));
+                super.doLayout();
+            }
+        };
+        p.setLayout(new BorderLayout()); p.setBorder(new EmptyBorder(top, side, top + 8, side));
         p.add(new Center(content, max), BorderLayout.NORTH); return scroll(p);
     }
     static JPanel screen(Component top, Component center, Component bottom) {
@@ -1360,12 +1938,7 @@ public class CareerExplorer {
         SwingUtilities.invokeLater(() -> {
             setupLook();
             loadSettings();
-            try { load(); }
-            catch (RuntimeException e) {
-                e.printStackTrace();
-                JOptionPane.showMessageDialog(null, e.getMessage(), APP, JOptionPane.ERROR_MESSAGE);
-                System.exit(1);
-            }
+            Db.loadConf();
             frame = new JFrame(APP);
             frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
             // Жижиг дэлгэц, 125-150% масштаб дээр цонх дэлгэцээс гарахгүй. Сүүлд ашигласан хэмжээг санана.
@@ -1377,10 +1950,13 @@ public class CareerExplorer {
             frame.setIconImage(appIcon());
             frame.add(root);
             frame.addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) { saveWindow(); } });
-            show("login");
+            frame.addWindowListener(new WindowAdapter() { @Override public void windowClosed(WindowEvent e) { Db.close(); } });
+            // Драйвер → MySQL холболт → хүснэгтүүд. Болохгүй бол холболтын тохиргооны дэлгэц гарна.
+            if (!Db.driverFound()) show("dbsetup");
+            else { dbError = connectAndPrepare(); show(dbError == null ? "login" : "dbsetup"); }
             frame.setVisible(true);
             if (Boolean.parseBoolean(settings.getProperty("max", "false"))) frame.setExtendedState(Frame.MAXIMIZED_BOTH);
-            if (loadWarning != null) info("Анхааруулга", loadWarning);
+            if (imported > 0) info("Өгөгдөл шилжүүллээ", imported + " хэрэглэгчийг хуучин careerexplorer_users.dat файлаас MySQL руу шилжүүллээ.");
         });
     }
 
@@ -1394,6 +1970,28 @@ public class CareerExplorer {
 
     static String current = "login";
     static void show(String name) {
+        if (!name.equals("dbsetup")) {
+            // Дэлгэц бүр өгөгдлийн сангийн хамгийн сүүлийн төлөвийг харуулна (Workbench-ээр өөрчилсөн ч)
+            String err = reload();
+            if (err != null) { dbError = err; me = null; isAdmin = false; name = "dbsetup"; }
+            else {
+                if (me != null) {
+                    User fresh = byId(me.id);
+                    if (fresh == null || fresh.banned) {
+                        me = null;
+                        if (!name.equals("login") && !name.equals("signup")) {
+                            name = "login";
+                            String msg = fresh == null ? "Таны бүртгэл устгагдсан байна." : BANNED_MSG;
+                            SwingUtilities.invokeLater(() -> info("Бүртгэл", msg));
+                        }
+                    } else me = fresh;
+                }
+                if (isAdmin) {
+                    boolean still = false; for (Admin a : admins) if (a.id == adminId) still = true;
+                    if (!still) { isAdmin = false; if (name.equals("admin")) name = "login"; }
+                }
+            }
+        }
         current = name;
         savedListeners.clear();
         JPanel p;
@@ -1403,6 +2001,7 @@ public class CareerExplorer {
             case "main":   p = mainPanel(); break;
             case "edit":   p = editPanel(); break;
             case "admin":  p = adminPanel(); break;
+            case "dbsetup": p = dbsetupPanel(); break;
             default:       p = loginPanel();
         }
         root.removeAll(); // хуучин дэлгэцийн хөдөлгөөнт таймерууд зогсоно
@@ -1415,7 +2014,7 @@ public class CareerExplorer {
     static void enter(User u) {
         isAdmin = false; me = u; startTab = "home"; show(u.termsOk ? "main" : "terms");
     }
-    static void logout() { isAdmin = false; adminName = ""; me = null; startTab = "home"; adminTab = "dash"; adminQuery = ""; adminFilter = 0; show("login"); }
+    static void logout() { isAdmin = false; adminName = ""; adminId = 0; me = null; startTab = "home"; adminTab = "dash"; adminQuery = ""; adminFilter = 0; show("login"); }
     static void askLogout() { if (confirm("Гарах уу?", "Та бүртгэлээсээ гарах гэж байна.", "Гарах", RED)) logout(); }
 
     static final String BANNED_MSG = "Таны бүртгэл дүрэм зөрчсөн тул хар жагсаалтад орсон байна. Админтай холбогдоно уу.";
@@ -1429,11 +2028,13 @@ public class CareerExplorer {
     }
     /** Жишээ хэрэглэгчээр нэвтэрнэ. Устгагдсан/хориглогдсон бол өөр хэрэглэгч сонгоно, огт байхгүй бол сэргээхийг санал болгоно. */
     static void demoLogin(String role, String ph) {
+        String err0 = reload(); if (err0 != null) { dbError = err0; show("dbsetup"); return; }
         String kind = "org".equals(role) ? "байгууллага" : "ажил хайгч";
         User u = pickDemo(role, ph);
         if (u == null) {
             if (!confirm("Жишээ " + kind + " алга", "Нэвтрэх боломжтой " + kind + " үлдээгүй байна (устгагдсан эсвэл хар жагсаалтад орсон). Жишээ хэрэглэгчдийг сэргээх үү?", "Сэргээх", PRIMARY)) return;
-            FLAG.delete(); seedDemo();
+            if (!db(() -> Db.seedDemo())) return;
+            String err = reload(); if (err != null) { dbError = err; show("dbsetup"); return; }
             u = pickDemo(role, ph);
             if (u == null) { info("Нэвтрэх боломжгүй", "Жишээ " + kind + "ийн дугаар өөр бүртгэлд ашиглагдаж байна. Админ эрхээр шалгана уу."); return; }
         }
@@ -1528,7 +2129,6 @@ public class CareerExplorer {
         for (int i = 1; i < 4; i++) { hero.add(glassFeature(fi[i - 1], Slides.T[i].replace("\n", " "), Slides.S[i].replace("\n", " "))); hero.add(gap(12)); }
         int orgs = 0, seekers = 0; for (User u : users) if (!u.banned) { if ("org".equals(u.role)) orgs++; else seekers++; }
         hero.add(gap(14));
-       
 
         // Лого, нэр
         JPanel brand = vbox();
@@ -1548,8 +2148,9 @@ public class CareerExplorer {
             String ph = phone.text(), pw = pass.in.value();
             if (!validPhone(ph)) { phone.error("8 оронтой утасны дугаар оруулна уу"); return; }
             if (pw.isEmpty()) { pass.error("Нууц үгээ оруулна уу"); return; }
-            for (String[] ad : ADMINS)
-                if (ad[0].equals(ph) && ad[1].equals(pw)) { isAdmin = true; adminName = ad[2]; me = null; adminTab = "dash"; show("admin"); return; }
+            String err = reload(); if (err != null) { dbError = err; show("dbsetup"); return; }
+            for (Admin ad : admins)
+                if (ad.phone.equals(ph) && hash(pw, ad.salt).equals(ad.hash)) { isAdmin = true; adminName = ad.name; adminId = ad.id; me = null; adminTab = "dash"; show("admin"); return; }
             User u = byPhone(ph);
             if (u != null && hash(pw, u.salt).equals(u.hash)) {
                 if (u.banned) info("Нэвтрэх боломжгүй", BANNED_MSG); else enter(u);
@@ -1570,6 +2171,9 @@ public class CareerExplorer {
                              small("Байгууллага", FIELD, () -> demoLogin("org", "99110001")).style(FIELD, TEXT).icon("building")));
         }
 
+        form.add(gap(18));
+        JLabel dbl = label("MySQL · " + Db.describe(), 12f, Font.PLAIN, MUTED); dbl.setIcon(new Ico("db", 14, MUTED)); dbl.setIconTextGap(6);
+        form.add(centered(dbl));
         JPanel col = vbox(); col.add(form);
         Sheet sheet = new Sheet();
         sheet.setOpaque(false); sheet.setBorder(new EmptyBorder(30, 22, 30, 22));
@@ -1592,6 +2196,66 @@ public class CareerExplorer {
                 Graphics2D g2 = smooth(g); g2.setColor(SURFACE); g2.fillRoundRect(0, 0, getWidth(), getHeight() + 40, 34, 34);
                 g2.setColor(LINE); g2.fillRoundRect(getWidth() / 2 - 22, 10, 44, 5, 5, 5); g2.dispose();
         }
+    }
+
+    /* ───────────── MySQL холболтын тохиргоо ───────────── */
+    static Card noticeCard(Color c, String icon, String title, String text) {
+        Card k = new Card(); k.setLayout(new BorderLayout(14, 0)); k.fill = mix(SURFACE, c, dark ? 0.16f : 0.08f);
+        k.add(new IconTile(icon, 40, alpha(c, dark ? 70 : 34), c, false), BorderLayout.WEST);
+        JPanel tx = vbox(); tx.add(label(title, 15f, Font.BOLD, TEXT)); tx.add(gap(4)); tx.add(new Wrap(text, 13.5f, Font.PLAIN, MUTED));
+        k.add(tx, BorderLayout.CENTER);
+        return k;
+    }
+    static JPanel dbsetupPanel() {
+        boolean driver = Db.driverFound();
+        JPanel p = vbox();
+        p.add(row(new IconTile("db", 52, SOFT, ON_SOFT, false),
+                  pageTitle("MySQL холболт", "Апп бүх өгөгдлөө таны компьютер дээрх MySQL өгөгдлийн санд хадгална."), null));
+        p.add(gap(20));
+        if (!driver) {
+            Card k = noticeCard(AMBER, "info", "MySQL драйвер олдсонгүй",
+                    "1. dev.mysql.com/downloads/connector/j хаягаас \"Platform Independent\" ZIP-ийг татна.\n"
+                  + "2. Доторх mysql-connector-j-….jar файлыг энэ хавтсанд хуулна:\n"
+                  + "3. Аппыг дахин ажиллуулна.");
+            JLabel cmd = label(appFile("lib").getPath(), 13f, Font.BOLD, TEXT);
+            cmd.setFont(new Font(Font.MONOSPACED, Font.BOLD, 13));
+            ((JPanel) ((BorderLayout) k.getLayout()).getLayoutComponent(BorderLayout.CENTER)).add(gap(8));
+            ((JPanel) ((BorderLayout) k.getLayout()).getLayoutComponent(BorderLayout.CENTER)).add(cmd);
+            p.add(k); p.add(gap(14));
+        } else if (dbError != null) {
+            p.add(noticeCard(RED, "x", "Холбогдож чадсангүй", dbError)); p.add(gap(14));
+        }
+        Card form = column(); form.setBorder(new EmptyBorder(22, 20, 10, 20));
+        Field hostF = new Field("Хост", "localhost", Db.host, false, "db");
+        Field portF = new Field("Порт", "3306", Db.port, false, null).digits(5);
+        Field nameF = new Field("Өгөгдлийн сангийн нэр", "careerexplorer_db", Db.name, false, null);
+        Field userF = new Field("MySQL хэрэглэгч", "root", Db.user, false, "user");
+        Field passF = new Field("MySQL нууц үг", "MySQL суулгахдаа өгсөн нууц үг", Db.pass, true, "lock");
+        form.add(hostF); form.add(portF); form.add(nameF); form.add(userF); form.add(passF);
+        p.add(form); p.add(gap(16));
+        Runnable go = () -> {
+            String h = hostF.text(), pt = portF.text(), dn = nameF.text(), us = userF.text();
+            if (h.isEmpty()) { hostF.error("Хост оруулна уу (ихэвчлэн localhost)"); return; }
+            if (pt.isEmpty()) { portF.error("Порт оруулна уу (ихэвчлэн 3306)"); return; }
+            if (!dn.matches("[A-Za-z0-9_]{1,64}")) { nameF.error("Зөвхөн латин үсэг, тоо, _ ашиглана"); return; }
+            if (us.isEmpty()) { userF.error("MySQL хэрэглэгчийн нэр оруулна уу"); return; }
+            Db.host = h; Db.port = pt; Db.name = dn; Db.user = us; Db.pass = passF.in.value();
+            frame.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+            String err = connectAndPrepare();
+            frame.setCursor(Cursor.getDefaultCursor());
+            dbError = err;
+            if (err != null) { show("dbsetup"); return; }
+            Db.saveConf();
+            show("login"); toast("MySQL-д холбогдлоо: " + Db.name);
+            if (imported > 0) info("Өгөгдөл шилжүүллээ", imported + " хэрэглэгчийг хуучин careerexplorer_users.dat файлаас MySQL руу шилжүүллээ.");
+        };
+        onEnter(go, hostF, portF, nameF, userF, passF);
+        RoundButton btn = button("Холбогдох", PRIMARY, go).icon("db");
+        if (!driver) { btn.setEnabled(false); btn.style(SLATE, Color.WHITE); }
+        p.add(btn); p.add(gap(14));
+        p.add(new Wrap("Өгөгдлийн сан, хүснэгтүүд байхгүй бол апп өөрөө үүсгэнэ. Холболтын тохиргоо careerexplorer_db.properties файлд хадгалагдана.",
+                12.5f, Font.PLAIN, MUTED));
+        return screen(appBar("Өгөгдлийн сан", null), page(p, 28, 20, 520), null);
     }
 
     /* ───────────── Бүртгүүлэх ───────────── */
@@ -1644,13 +2308,17 @@ public class CareerExplorer {
         Field name = new Field("Нэр", "Таны нэр", "", false, "user");
         Field reg = new Field("Регистрийн дугаар", "Жишээ: УБ12345678", "", false, "id");
         sBox.add(name); sBox.add(reg);
+        ProfPicker interest = new ProfPicker("Сонирхож буй мэргэжил", "Сонгосон мэргэжлээр тохирох байгууллага танд илүү харагдана (заавал биш).", null);
+        sBox.add(interest);
         sBox.add(photoRow("e-Mongolia зураг (заавал биш)", "Зураг сонгох", f -> photo[0] = f));
 
         JPanel oBox = vbox();
         Field orgName = new Field("Байгууллагын нэр", "Жишээ: Монгол Тех ХХК", "", false, "building");
         Field contact = new Field("Холбоо барих хүн", "Нэр", "", false, "user");
         Field loc = new Field("Байршил (хаяг)", "Дүүрэг, хороо", "", false, "pin");
-        oBox.add(orgName); oBox.add(contact); oBox.add(loc);
+        Field slots = new Field("Туршилтын суудал (хэдэн хүн авах)", "1", "1", false, "users").digits(2);
+        ProfPicker orgProf = new ProfPicker("Туршилт явуулах мэргэжил", null, null);
+        oBox.add(orgName); oBox.add(contact); oBox.add(loc); oBox.add(orgProf); oBox.add(slots);
         oBox.setVisible(false);
         seeker.addActionListener(e -> { sBox.setVisible(true); oBox.setVisible(false); p.revalidate(); p.repaint(); });
         org.addActionListener(e -> { sBox.setVisible(false); oBox.setVisible(true); p.revalidate(); p.repaint(); });
@@ -1680,17 +2348,17 @@ public class CareerExplorer {
 
             User u = new User(); u.phone = ph;
             if (isSeeker) {
-                u.role = "seeker"; u.name = name.text(); u.regno = rg;
+                u.role = "seeker"; u.name = name.text(); u.regno = rg; u.interestId = interest.selected;
                 if (photo[0] != null) {
                     try { u.photo = copyPhoto(photo[0]); }
                     catch (IOException e) { info("Алдаа", "Зураг хуулж чадсангүй. Өөр зураг сонгоно уу."); return; }
                 }
             } else {
                 u.role = "org"; u.name = orgName.text(); u.contact = contact.text(); u.location = loc.text();
+                u.professionId = orgProf.selected; u.slots = slots.text().isEmpty() ? 1 : Math.max(1, Integer.parseInt(slots.text()));
             }
-            u.salt = UUID.randomUUID().toString(); u.hash = hash(pw, u.salt);
-            users.add(u);
-            if (!save()) { users.remove(u); return; }
+            u.salt = newSalt(); u.hash = hash(pw, u.salt);
+            if (!db(() -> Db.insertUser(u))) return;
             me = u; isAdmin = false; startTab = "home";
             show("terms");
         };
@@ -1739,8 +2407,7 @@ public class CareerExplorer {
         JCheckBox cb = checkBox("Журмыг уншиж, зөвшөөрч байна");
         s.add(cb); s.add(gap(12));
         RoundButton go = button("Үргэлжлүүлэх", PRIMARY, () -> {
-            me.termsOk = true;
-            if (!save()) { me.termsOk = false; return; }
+            if (!db(() -> Db.setTerms(me.id, true))) return;
             startTab = "home"; show("main"); toast("Тавтай морил, " + me.name + "!");
         });
         go.setEnabled(false); go.style(SLATE, Color.WHITE);
@@ -1924,7 +2591,9 @@ public class CareerExplorer {
         JLabel sub = label(seeker ? u.location : u.phone, 12.5f, Font.PLAIN, MUTED);
         sub.setIcon(new Ico(seeker ? "pin" : "phone", 14, MUTED)); sub.setIconTextGap(5);
         tx.add(sub);
-        if (seeker && u.contact != null) { tx.add(gap(3)); JLabel ct = label(u.contact, 12.5f, Font.PLAIN, MUTED); ct.setIcon(new Ico("user", 14, MUTED)); ct.setIconTextGap(5); tx.add(ct); }
+        String pn = profName(seeker ? u.professionId : u.interestId);
+        if (pn != null) { tx.add(gap(3)); JLabel pl = label(pn, 12.5f, Font.BOLD, ON_SOFT); pl.setIcon(new Ico("briefcase", 14, ON_SOFT)); pl.setIconTextGap(5); tx.add(pl); }
+        else if (seeker && u.contact != null) { tx.add(gap(3)); JLabel ct = label(u.contact, 12.5f, Font.PLAIN, MUTED); ct.setIcon(new Ico("user", 14, MUTED)); ct.setIconTextGap(5); tx.add(ct); }
         c.add(vmid(tx), BorderLayout.CENTER);
         boolean on = isSaved(u);
         IconBtn heart = new IconBtn(on ? "heartfill" : "heart", 20, on ? CORAL : MUTED, on ? "Хадгалснаас хасах" : "Хадгалах", () -> toggleSaved(u));
@@ -1940,7 +2609,8 @@ public class CareerExplorer {
         for (User u : users) {
             if (u.role.equals(me.role) || u.banned) continue;
             if (onlySaved && !isSaved(u)) continue;
-            String hay = (u.name + " " + (seeker ? u.location : u.phone)).toLowerCase(Locale.ROOT);
+            String pn = profName(seeker ? u.professionId : u.interestId);
+            String hay = (u.name + " " + (seeker ? u.location : u.phone) + " " + (pn == null ? "" : pn)).toLowerCase(Locale.ROOT);
             if (!q.isEmpty() && !hay.contains(q)) continue;
             g.add(personCard(u, seeker, n)); n++;
         }
@@ -2003,11 +2673,13 @@ public class CareerExplorer {
         pills.add(savedPill);
         hero.add(pills);
         p.add(hero); p.add(gap(28));
+        p.add(newsSection(me.role));
+        if (!seeker) p.add(trialsSection(true));
 
         // Хайлт, жагсаалт
         JLabel count = chip("", SOFT, ON_SOFT); count.setFont(font(Font.BOLD, 12f));
         p.add(split(heading(seeker ? "Ажлын санал (байгууллагууд)" : "Туршилтад хамрагдах хүмүүс"), count)); p.add(gap(12));
-        Field search = new Field(seeker ? "Нэр эсвэл байршлаар хайх" : "Нэр эсвэл утсаар хайх", "Хайх үгээ бичнэ үү…", "", false, "search");
+        Field search = new Field(seeker ? "Нэр, байршил, мэргэжлээр хайх" : "Нэр, утас, мэргэжлээр хайх", "Хайх үгээ бичнэ үү…", "", false, "search");
         search.in.registerKeyboardAction(e -> search.in.setText(""), KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED);
         search.in.setToolTipText("Esc дарж цэвэрлэнэ");
         p.add(search);
@@ -2056,8 +2728,16 @@ public class CareerExplorer {
         b.add(centered(new Avatar(org ? null : u.photo, u.name, 76, PRIMARY))); b.add(gap(12));
         b.add(centered(label(u.name, 19f, Font.BOLD, TEXT))); b.add(gap(6));
         b.add(centered(chip(org ? "Байгууллага" : "Ажил хайгч", SOFT, ON_SOFT))); b.add(gap(18));
-        if (org) { infoRow(b, "user", "Холбоо барих хүн", u.contact); infoRow(b, "pin", "Байршил", u.location); }
+        if (org) {
+            infoRow(b, "user", "Холбоо барих хүн", u.contact); infoRow(b, "pin", "Байршил", u.location);
+            if (u.professionId != null) infoRow(b, "briefcase", "Туршилт явуулах мэргэжил", profName(u.professionId) + " · " + u.slots + " суудал");
+        } else if (u.interestId != null) infoRow(b, "briefcase", "Сонирхож буй мэргэжил", profName(u.interestId));
         infoRow(b, "phone", "Утас", u.phone);
+        if (org) {
+            // Ажил хайгч байгууллагыг харж байна → туршилтад бүртгүүлэх
+            if (dialog("Дэлгэрэнгүй", b, "Бүртгүүлэх", PRIMARY, "Хаах")) requestTrial(u);
+            return;
+        }
         if (dialog("Дэлгэрэнгүй", b, "Утас хуулах", PRIMARY, "Хаах")) {
             try {
                 Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(u.phone), null);
@@ -2093,11 +2773,14 @@ public class CareerExplorer {
             infoRow(c, "user", "Нэр", me.name); infoRow(c, "phone", "Утас", me.phone);
             String r = me.regno == null ? "" : me.regno;
             infoRow(c, "id", "Регистр", r.length() == 10 ? r.substring(0, 2) + "******" + r.substring(8) : "—");
+            infoRow(c, "briefcase", "Сонирхож буй мэргэжил", profName(me.interestId));
         } else {
             infoRow(c, "building", "Байгууллага", me.name); infoRow(c, "user", "Холбоо барих", me.contact);
             infoRow(c, "pin", "Байршил", me.location); infoRow(c, "phone", "Утас", me.phone);
+            infoRow(c, "briefcase", "Туршилт явуулах мэргэжил", me.professionId == null ? null : profName(me.professionId) + " · " + me.slots + " суудал");
         }
         p.add(c); p.add(gap(16));
+        if (seeker) p.add(trialsSection(false));
         p.add(grid(2, button("Хадгалсан", SURFACE, () -> navigate.accept("saved")).ghost().icon("heart"),
                       button("Профайл засах", PRIMARY, () -> show("edit")).icon("edit")));
         return screen(null, page(p, 22, 22, 720), null);
@@ -2115,14 +2798,19 @@ public class CareerExplorer {
         Field name = new Field(seeker ? "Нэр" : "Байгууллагын нэр", "", me.name, false, seeker ? "user" : "building");
         form.add(name);
         Field reg = null, contact = null, loc = null;
+        ProfPicker[] picker = {null}; Field[] slotsF = {null};
         if (seeker) {
             reg = new Field("Регистрийн дугаар", "Жишээ: УБ12345678", me.regno, false, "id");
             form.add(reg);
+            form.add(picker[0] = new ProfPicker("Сонирхож буй мэргэжил", null, me.interestId));
             form.add(photoRow("e-Mongolia зураг: одоогийнх хэвээр", "Зураг солих", f -> photo[0] = f));
         } else {
             contact = new Field("Холбоо барих хүн", "", me.contact, false, "user");
             loc = new Field("Байршил (хаяг)", "", me.location, false, "pin");
             form.add(contact); form.add(loc);
+            form.add(picker[0] = new ProfPicker("Туршилт явуулах мэргэжил", null, me.professionId));
+            slotsF[0] = new Field("Туршилтын суудал (хэдэн хүн авах)", "1", String.valueOf(me.slots), false, "users").digits(2);
+            form.add(slotsF[0]);
         }
         Field phone = new Field("Утасны дугаар", "8 оронтой дугаар", me.phone, false, "phone").digits(8);
         Field pass = new Field("Шинэ нууц үг", "Солихгүй бол хоосон үлдээнэ", "", true, "lock");
@@ -2150,14 +2838,14 @@ public class CareerExplorer {
                 try { newPhoto = copyPhoto(photo[0]); }
                 catch (IOException e) { info("Алдаа", "Зураг хуулж чадсангүй. Өөр зураг сонгоно уу."); return; }
             }
-            String oldPhone = me.phone;
-            if (seeker) { me.regno = rg; if (newPhoto != null) me.photo = newPhoto; }
-            else { me.contact = fContact.text(); me.location = fLoc.text(); }
+            if (seeker) { me.regno = rg; if (newPhoto != null) me.photo = newPhoto; me.interestId = picker[0].selected; }
+            else {
+                me.contact = fContact.text(); me.location = fLoc.text(); me.professionId = picker[0].selected;
+                me.slots = slotsF[0].text().isEmpty() ? 1 : Math.max(1, Integer.parseInt(slotsF[0].text()));
+            }
             me.name = name.text(); me.phone = ph;
-            if (!pw.isEmpty()) { me.salt = UUID.randomUUID().toString(); me.hash = hash(pw, me.salt); }
-            // Бусдын "хадгалсан" жагсаалтад байгаа хуучин дугаарыг шинэчилнэ
-            if (!oldPhone.equals(ph)) for (User u : users) if (u.saved != null) { int i = u.saved.indexOf(oldPhone); if (i >= 0) u.saved.set(i, ph); }
-            if (!save()) return;
+            if (!pw.isEmpty()) { me.salt = newSalt(); me.hash = hash(pw, me.salt); }
+            if (!db(() -> Db.updateUser(me))) { show("edit"); return; }
             leave.run(); toast("Мэдээлэл амжилттай хадгалагдлаа");
         };
         onEnter(submit, seeker ? new Field[]{name, reg, phone, pass} : new Field[]{name, contact, loc, phone, pass});
@@ -2224,14 +2912,19 @@ public class CareerExplorer {
             d.add(settingRow("download", "Хэрэглэгчдийг CSV-ээр гаргах", "Excel, Google Sheets-д нээж болно", small("Гаргах", PRIMARY, CareerExplorer::exportCsv).compact()));
             sep(d);
             d.add(settingRow("refresh", "Жишээ хэрэглэгчдийг сэргээх", "Устгагдсан жишээ хэрэглэгчдийг буцааж нэмнэ", small("Сэргээх", SURFACE, CareerExplorer::restoreDemo).ghost().compact()));
+            sep(d);
+            d.add(settingRow("db", "MySQL холболт", Db.describe(), small("Солих", SURFACE, () -> {
+                if (!confirm("Холболт солих уу?", "Админаас гарч, MySQL холболтын тохиргоо руу шилжинэ.", "Солих", PRIMARY)) return;
+                isAdmin = false; adminName = ""; adminId = 0; dbError = null; show("dbsetup");
+            }).ghost().compact()));
             p.add(d); p.add(gap(24));
 
             p.add(caption("Админууд")); p.add(gap(8));
             Card ad = column();
-            for (int i = 0; i < ADMINS.length; i++) {
-                boolean meAdmin = ADMINS[i][2].equals(adminName);
-                ad.add(row(new Avatar(null, ADMINS[i][2], 42, pal(i + 2)), textPair(ADMINS[i][2], "Админ"), meAdmin ? chip("Та", SOFT, ON_SOFT) : null));
-                if (i < ADMINS.length - 1) sep(ad);
+            for (int i = 0; i < admins.size(); i++) {
+                Admin x = admins.get(i); boolean meAdmin = x.id == adminId;
+                ad.add(row(new Avatar(null, x.name, 42, pal(i + 2)), textPair(x.name, "Админ · " + x.phone), meAdmin ? chip("Та", SOFT, ON_SOFT) : null));
+                if (i < admins.size() - 1) sep(ad);
             }
             p.add(ad); p.add(gap(24));
         } else {
@@ -2260,10 +2953,10 @@ public class CareerExplorer {
 
     /* ───────────── Админ ───────────── */
     static JPanel adminPanel() {
-        return shell(new String[]{"dash", "users", "settings"},
-                     new String[]{"Самбар", "Хэрэглэгчид", "Тохиргоо"},
-                     new String[]{"dash", "users", "gear"},
-                     new JComponent[]{adminDash(), adminUsers(), settingsTab(true)},
+        return shell(new String[]{"dash", "analytics", "news", "users", "settings"},
+                     new String[]{"Самбар", "Шинжилгээ", "Мэдээ", "Хэрэглэгчид", "Тохиргоо"},
+                     new String[]{"dash", "chart", "megaphone", "users", "gear"},
+                     new JComponent[]{adminDash(), adminAnalytics(), adminNews(), adminUsers(), settingsTab(true)},
                      adminTab, k -> adminTab = k, adminName, "Админ", null);
     }
 
@@ -2282,7 +2975,7 @@ public class CareerExplorer {
         at.add(chip("Админ", LIME, INK)); at.add(gap(12));
         at.add(new Wrap("Сайн байна уу, " + adminName + "!", 26f, Font.BOLD, Color.WHITE)); at.add(gap(4));
         at.add(label("Админ эрхээр нэвтэрсэн", 13.5f, Font.PLAIN, W(210)));
-        StringBuilder an = new StringBuilder(); for (String[] a : ADMINS) an.append(an.length() == 0 ? "" : ", ").append(a[2]);
+        StringBuilder an = new StringBuilder(); for (Admin a : admins) an.append(an.length() == 0 ? "" : ", ").append(a.name);
         at.add(label("Админууд: " + an, 13.5f, Font.PLAIN, W(210)));
         hero.add(at, BorderLayout.CENTER);
         hero.add(new IconTile("shield", 54, W(26), LIME, false), BorderLayout.EAST);
@@ -2304,8 +2997,10 @@ public class CareerExplorer {
         ratio.add(gap(8));
         ratio.add(new Ratio(new int[]{users.size() - banned, banned}, new Color[]{GREEN, RED}, new String[]{"Идэвхтэй", "Хориотой"}));
         ratio.add(gap(10));
-        ratio.add(grid(2, small("Хэрэглэгчид", SURFACE, () -> navigate.accept("users")).ghost().icon("users"),
-                          small("CSV гаргах", PRIMARY, CareerExplorer::exportCsv).icon("download")));
+        ratio.add(grid(2, small("Шинжилгээ", PRIMARY, () -> navigate.accept("analytics")).icon("chart"),
+                          small("Хэрэглэгчид", SURFACE, () -> navigate.accept("users")).ghost().icon("users")));
+        ratio.add(gap(8));
+        ratio.add(grid(1, small("Хэрэглэгчдийг CSV-ээр гаргах", SURFACE, CareerExplorer::exportCsv).ghost().icon("download")));
         two.add(ratio);
 
         Card recent = column();
@@ -2376,16 +3071,13 @@ public class CareerExplorer {
             c.add(row(new Avatar(u.photo, u.name, 46, pal(n++)), tx, new IconTile("next", 30, FIELD, MUTED, true)), BorderLayout.NORTH);
             RoundButton ban = small(u.banned ? "Хоригоос гаргах" : "Хориглох", u.banned ? GREEN : SURFACE, () -> {
                 if (!u.banned && !confirm("Хориглох уу?", "\"" + u.name + "\" нэвтрэх боломжгүй болно.", "Хориглох", RED)) return;
-                u.banned = !u.banned;
-                if (!save()) u.banned = !u.banned;
+                db(() -> Db.setBanned(u.id, !u.banned));
                 adminTab = "users"; show("admin");
             });
             if (u.banned) ban.icon("check"); else ban.ghost().icon("ban");
             RoundButton del = small("Устгах", SURFACE, () -> {
                 if (confirm("Устгах уу?", "\"" + u.name + "\"-г бүр мөсөн устгана. Буцаах боломжгүй.", "Устгах", RED)) {
-                    int at = users.indexOf(u);
-                    users.remove(u);
-                    if (!save()) users.add(at, u);
+                    db(() -> Db.deleteUser(u.id));
                     adminTab = "users"; show("admin");
                 }
             }).ghost();
@@ -2416,10 +3108,9 @@ public class CareerExplorer {
         infoRow(b, "doc", "Журам зөвшөөрсөн", u.termsOk ? "Тийм" : "Үгүй");
         if (!dialog("Хэрэглэгч", b, "Нууц үг шинэчлэх", PRIMARY, "Хаах")) return;
         if (!confirm("Нууц үг шинэчлэх үү?", "\"" + u.name + "\"-д шинэ түр нууц үг үүснэ. Хуучин нууц үг ажиллахаа болино.", "Шинэчлэх", PRIMARY)) return;
-        String oldSalt = u.salt, oldHash = u.hash;
         String temp = String.format("%06d", new SecureRandom().nextInt(1_000_000));
-        u.salt = UUID.randomUUID().toString(); u.hash = hash(temp, u.salt);
-        if (!save()) { u.salt = oldSalt; u.hash = oldHash; return; }
+        String salt = newSalt(), h = hash(temp, salt);
+        if (!db(() -> Db.setPassword(u.id, salt, h))) return;
         try { Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(temp), null); } catch (IllegalStateException ignored) { }
         info("Түр нууц үг: " + temp, "\"" + u.name + "\"-ийн шинэ нууц үг санах ойд хуулагдлаа. Хэрэглэгчид дамжуулж, нэвтэрсний дараа Профайл засах хэсгээс солихыг сануулна уу.");
     }
@@ -2430,7 +3121,7 @@ public class CareerExplorer {
     }
     /** Хэрэглэгчдийн жагсаалтыг CSV файл болгон гаргана (нууц үгийн мэдээлэлгүй). */
     static void exportCsv() {
-        File f = new File("careerexplorer_users_export.csv");
+        File f = appFile("careerexplorer_users_export.csv");
         try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
             w.write('﻿'); // Excel кирилл үсгийг зөв таних
             w.write("Төрөл,Нэр,Утас,Регистр,Холбоо барих,Байршил,Хориотой,Журам зөвшөөрсөн\r\n");
@@ -2447,9 +3138,624 @@ public class CareerExplorer {
     }
     static void restoreDemo() {
         if (!confirm("Жишээ хэрэглэгчдийг сэргээх үү?", "Устгагдсан жишээ хэрэглэгчдийг (нууц үг: 123456) буцааж нэмнэ. Бусад хэрэглэгчид өөрчлөгдөхгүй.", "Сэргээх", PRIMARY)) return;
-        int before = users.size();
-        FLAG.delete(); seedDemo();
-        toast((users.size() - before) + " жишээ хэрэглэгч нэмэгдлээ");
+        int[] added = {0};
+        if (!db(() -> added[0] = Db.seedDemo())) return;
+        toast(added[0] + " жишээ хэрэглэгч нэмэгдлээ");
         adminTab = "settings"; show("admin");
+    }
+
+    /* ═════════════ Мэргэжил, туршилт, мэдээ (v2.2) ═════════════ */
+    static class Prof { int id; String name, category; }
+    static class Trial { int id, seekerId, orgId; Integer profId, rating; String seekerName, orgName, profName, status; LocalDate date; boolean hired; }
+    static class News { int id; String title, body, audience, author; LocalDateTime created; }
+    static List<Prof> profs = new ArrayList<>();
+    static String profName(Integer id) { if (id == null) return null; for (Prof p : profs) if (p.id == id) return p.name; return null; }
+    static String statusName(String s) {
+        switch (s) { case "requested": return "Хүсэлт"; case "accepted": return "Зөвшөөрсөн"; case "completed": return "Дууссан"; case "cancelled": return "Цуцалсан"; default: return s; }
+    }
+    static Color statusColor(String s) {
+        switch (s) { case "requested": return AMBER; case "accepted": return BLUE; case "completed": return GREEN; default: return RED; }
+    }
+    static JLabel statusChip(String s) { Color c = statusColor(s); return chip(statusName(s), alpha(c, dark ? 70 : 30), dark ? mix(c, Color.WHITE, 0.45f) : shade(c, 0.8f)); }
+    static final String[] WEEKDAYS = {"Даваа", "Мягмар", "Лхагва", "Пүрэв", "Баасан", "Бямба", "Ням"};
+    static String fmtDate(LocalDate d) { return d + " (" + WEEKDAYS[d.getDayOfWeek().getValue() - 1] + ")"; }
+    static String fmtTime(LocalDateTime t) { return String.format("%d.%02d.%02d %02d:%02d", t.getYear(), t.getMonthValue(), t.getDayOfMonth(), t.getHour(), t.getMinute()); }
+
+    /** Регистрийн дугаараас төрсөн огноо: 2 үсэг + ОО СС ӨӨ + 2 тоо (2000 оноос хойш төрсөн бол сар +20). */
+    static LocalDate birthFromRegno(String r) {
+        if (r == null || !validReg(r.toUpperCase(Locale.ROOT))) return null;
+        try {
+            int yy = Integer.parseInt(r.substring(2, 4)), mm = Integer.parseInt(r.substring(4, 6)), dd = Integer.parseInt(r.substring(6, 8));
+            int year = mm > 20 ? 2000 + yy : 1900 + yy; if (mm > 20) mm -= 20;
+            return LocalDate.of(year, mm, dd);
+        } catch (Exception e) { return null; }
+    }
+    static final String[] AGE_GROUPS = {"17 ба доош", "18–20", "21–24", "25–29", "30+", "Тодорхойгүй"};
+    static int ageGroup(String regno, LocalDate at) {
+        LocalDate b = birthFromRegno(regno);
+        if (b == null || b.isAfter(at)) return 5;
+        int age = Period.between(b, at).getYears();
+        if (age > 80 || age < 10) return 5;
+        return age <= 17 ? 0 : age <= 20 ? 1 : age <= 24 ? 2 : age <= 29 ? 3 : 4;
+    }
+
+    /* ── Мэргэжил сонгох чипүүд ── */
+    static class ChipToggle extends JToggleButton {
+        ChipToggle(String text) {
+            super(text); putClientProperty("html.disable", Boolean.TRUE);
+            setFont(font(Font.BOLD, 12.5f)); setContentAreaFilled(false); setBorderPainted(false); setFocusPainted(false);
+            setBorder(new EmptyBorder(9, 12, 9, 12)); setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)); setRolloverEnabled(true);
+        }
+        @Override protected void paintComponent(Graphics g) {
+            Graphics2D g2 = smooth(g); boolean on = isSelected();
+            g2.setColor(on ? PRIMARY : getModel().isRollover() ? SOFT : FIELD); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14);
+            g2.setColor(on ? PRIMARY : isFocusOwner() ? PRIMARY : LINE); g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14);
+            g2.dispose();
+            Color fg = on ? Color.WHITE : TEXT; if (!fg.equals(getForeground())) setForeground(fg);
+            super.paintComponent(g);
+        }
+    }
+    /** Нэг мэргэжил сонгох талбар. Сонголтыг дахин дарвал цуцлагдана. */
+    static class ProfPicker extends JPanel {
+        Integer selected;
+        ProfPicker(String title, String hint, Integer sel) {
+            setLayout(new BoxLayout(this, BoxLayout.Y_AXIS)); setOpaque(false); setAlignmentX(Component.LEFT_ALIGNMENT);
+            selected = sel;
+            add(label(title, 12.5f, Font.BOLD, MUTED)); add(gap(4));
+            if (hint != null) { add(new Wrap(hint, 12.5f, Font.PLAIN, MUTED)); add(gap(8)); }
+            JPanel g = rgrid(190, 8);
+            List<ChipToggle> all = new ArrayList<>();
+            for (Prof p : profs) {
+                ChipToggle t = new ChipToggle(p.name); t.setSelected(sel != null && sel == p.id); t.setToolTipText(p.category);
+                t.addActionListener(e -> {
+                    if (t.isSelected()) { selected = p.id; for (ChipToggle o : all) if (o != t) o.setSelected(false); }
+                    else selected = null;
+                    g.repaint();
+                });
+                all.add(t); g.add(t);
+            }
+            if (profs.isEmpty()) add(label("Мэргэжлийн жагсаалт хоосон байна.", 12.5f, Font.PLAIN, MUTED)); else add(g);
+            add(gap(14));
+        }
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+    }
+
+    /* ── Графикууд ── */
+    static void noData(Graphics2D g, int w, int h) {
+        g.setColor(MUTED); g.setFont(font(Font.PLAIN, 13f)); String t = "Энэ хугацаанд мэдээлэл алга";
+        g.drawString(t, (w - g.getFontMetrics().stringWidth(t)) / 2, h / 2 + 4);
+    }
+    static String ellipsize(String s, FontMetrics fm, int w) {
+        if (fm.stringWidth(s) <= w) return s;
+        while (s.length() > 1 && fm.stringWidth(s + "…") > w) s = s.substring(0, s.length() - 1);
+        return s + "…";
+    }
+    /** Хэвтээ баганан график. b != null бол хоёр цуваа (жишээ нь хэрэгцээ ба сонирхол). */
+    static class HBars extends JComponent {
+        final String[] labels; final int[] a, b; final Color ca, cb; final String na, nb;
+        HBars(String[] labels, int[] a, Color ca, String na, int[] b, Color cb, String nb) {
+            this.labels = labels; this.a = a; this.b = b; this.ca = ca; this.cb = cb; this.na = na; this.nb = nb;
+            int rh = b == null ? 30 : 42;
+            Dimension d = new Dimension(100, labels.length == 0 ? 80 : labels.length * rh + (b != null ? 30 : 4));
+            setPreferredSize(d); setMaximumSize(new Dimension(Integer.MAX_VALUE, d.height)); setAlignmentX(Component.LEFT_ALIGNMENT);
+        }
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = smooth(g0); int w = getWidth(), h = getHeight();
+            if (labels.length == 0) { noData(g, w, h); g.dispose(); return; }
+            int max = 1; for (int v : a) max = Math.max(max, v); if (b != null) for (int v : b) max = Math.max(max, v);
+            g.setFont(font(Font.PLAIN, 12.5f)); FontMetrics fm = g.getFontMetrics();
+            int lw = Math.min((int) (w * 0.42), 190), bx = lw + 8, bw = Math.max(20, w - bx - 34), rh = b == null ? 30 : 42;
+            for (int i = 0; i < labels.length; i++) {
+                int y = i * rh;
+                g.setColor(TEXT); g.drawString(ellipsize(labels[i], fm, lw), 0, y + (b == null ? 19 : 22));
+                int bh = b == null ? 12 : 10, y1 = y + (b == null ? 9 : 6);
+                g.setColor(LINE); g.fill(new RoundRectangle2D.Double(bx, y1, bw, bh, bh, bh));
+                g.setColor(ca); g.fill(new RoundRectangle2D.Double(bx, y1, Math.max(a[i] > 0 ? bh : 0, bw * a[i] / (double) max), bh, bh, bh));
+                g.setColor(MUTED); g.setFont(font(Font.BOLD, 12f)); g.drawString(String.valueOf(a[i]), bx + bw + 6, y1 + bh - 1);
+                if (b != null) {
+                    int y2 = y1 + bh + 5;
+                    g.setColor(LINE); g.fill(new RoundRectangle2D.Double(bx, y2, bw, bh, bh, bh));
+                    g.setColor(cb); g.fill(new RoundRectangle2D.Double(bx, y2, Math.max(b[i] > 0 ? bh : 0, bw * b[i] / (double) max), bh, bh, bh));
+                    g.setColor(MUTED); g.drawString(String.valueOf(b[i]), bx + bw + 6, y2 + bh - 1);
+                }
+                g.setFont(font(Font.PLAIN, 12.5f));
+            }
+            if (b != null) {
+                // Тайлбар: багтахгүй бол зүүн захаас эхэлнэ
+                int need = 15 + fm.stringWidth(na) + 20 + 15 + fm.stringWidth(nb), y = h - 10, x = bx + need > w ? 0 : bx;
+                for (Object[] l : new Object[][]{{ca, na}, {cb, nb}}) {
+                    g.setColor((Color) l[0]); g.fill(new Ellipse2D.Double(x, y - 9, 10, 10));
+                    g.setColor(MUTED); g.drawString((String) l[1], x + 15, y); x += 15 + fm.stringWidth((String) l[1]) + 20;
+                }
+            }
+            g.dispose();
+        }
+    }
+    /** Сар бүрийн шугаман график. */
+    static class LineChart extends JComponent {
+        final String[] xs; final int[] ys;
+        LineChart(String[] xs, int[] ys) { this.xs = xs; this.ys = ys; setPreferredSize(new Dimension(100, 210)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 210)); setAlignmentX(Component.LEFT_ALIGNMENT); }
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = smooth(g0); int w = getWidth(), h = getHeight();
+            int max = 0; for (int v : ys) max = Math.max(max, v);
+            if (xs.length == 0 || max == 0) { noData(g, w, h); g.dispose(); return; }
+            int step = max <= 4 ? 1 : (int) Math.ceil(max / 4.0); int top = step * 4;
+            int l = 30, r = 10, t = 10, bt = 26, cw = w - l - r, ch = h - t - bt;
+            g.setFont(font(Font.PLAIN, 11.5f)); FontMetrics fm = g.getFontMetrics();
+            for (int k = 0; k <= 4; k++) {
+                int y = t + ch - ch * k / 4;
+                g.setColor(LINE); g.drawLine(l, y, w - r, y);
+                String s = String.valueOf(step * k); g.setColor(MUTED); g.drawString(s, l - 6 - fm.stringWidth(s), y + 4);
+            }
+            int n = xs.length; double dx = n == 1 ? 0 : cw / (double) (n - 1);
+            Path2D line = new Path2D.Double(), area = new Path2D.Double();
+            for (int i = 0; i < n; i++) {
+                double x = l + (n == 1 ? cw / 2.0 : i * dx), y = t + ch - ch * ys[i] / (double) top;
+                if (i == 0) { line.moveTo(x, y); area.moveTo(x, t + ch); area.lineTo(x, y); } else { line.lineTo(x, y); area.lineTo(x, y); }
+                if (i == n - 1) { area.lineTo(x, t + ch); area.closePath(); }
+            }
+            g.setPaint(new GradientPaint(0, t, alpha(PRIMARY, 90), 0, t + ch, alpha(PRIMARY, 0))); g.fill(area);
+            g.setColor(PRIMARY); g.setStroke(new BasicStroke(2.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)); g.draw(line);
+            int every = Math.max(1, (int) Math.ceil(n / 8.0));
+            for (int i = 0; i < n; i++) {
+                double x = l + (n == 1 ? cw / 2.0 : i * dx), y = t + ch - ch * ys[i] / (double) top;
+                g.setColor(SURFACE); g.fill(new Ellipse2D.Double(x - 4, y - 4, 8, 8));
+                g.setColor(PRIMARY); g.setStroke(new BasicStroke(2f)); g.draw(new Ellipse2D.Double(x - 4, y - 4, 8, 8));
+                if (i % every == 0 || i == n - 1) {
+                    int lx = Math.max(0, Math.min(w - fm.stringWidth(xs[i]), (int) x - fm.stringWidth(xs[i]) / 2));
+                    g.setColor(MUTED); g.drawString(xs[i], lx, h - 6);
+                }
+            }
+            g.dispose();
+        }
+    }
+    /** Нас × мэргэжлийн хүснэгт (нүд бүрийн өнгө нь тоог илэрхийлнэ). */
+    static class HeatTable extends JComponent {
+        final String[] rows, cols; final int[][] v;
+        HeatTable(String[] rows, String[] cols, int[][] v) {
+            this.rows = rows; this.cols = cols; this.v = v;
+            int hgt = rows.length == 0 ? 80 : 48 + rows.length * 36;
+            setPreferredSize(new Dimension(100, hgt)); setMaximumSize(new Dimension(Integer.MAX_VALUE, hgt)); setAlignmentX(Component.LEFT_ALIGNMENT);
+        }
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = smooth(g0); int w = getWidth(), h = getHeight();
+            if (rows.length == 0) { noData(g, w, h); g.dispose(); return; }
+            int max = 1; for (int[] r : v) for (int i = 0; i < r.length - 1; i++) max = Math.max(max, r[i]);
+            int fc = Math.min(104, w / 4), tc = 52, cw = Math.max(24, (w - fc - tc) / cols.length), hh = 44, rh = 36;
+            g.setFont(font(Font.BOLD, 11.5f)); FontMetrics fm = g.getFontMetrics();
+            for (int j = 0; j < cols.length; j++) {
+                String[] parts = cols[j].split("[ ,]+", 2);
+                g.setColor(MUTED);
+                g.drawString(ellipsize(parts[0], fm, cw - 4), fc + j * cw + 2, 18);
+                if (parts.length > 1) g.drawString(ellipsize(parts[1], fm, cw - 4), fc + j * cw + 2, 34);
+            }
+            g.drawString("Нийт", fc + cols.length * cw + 6, 18);
+            for (int i = 0; i < rows.length; i++) {
+                int y = hh + i * rh;
+                g.setFont(font(Font.BOLD, 12.5f)); g.setColor(TEXT); g.drawString(ellipsize(rows[i], g.getFontMetrics(), fc - 6), 0, y + 22);
+                for (int j = 0; j <= cols.length; j++) {
+                    int val = v[i][j], x = fc + j * cw;
+                    boolean total = j == cols.length; int cwj = total ? tc - 4 : cw - 4;
+                    float k = total ? 0 : val / (float) max;
+                    g.setColor(total ? FIELD : val == 0 ? FIELD : mix(SOFT, PRIMARY, 0.15f + 0.85f * k));
+                    g.fillRoundRect(x + (total ? 4 : 0), y + 2, cwj, rh - 6, 10, 10);
+                    String s = val == 0 && !total ? "–" : String.valueOf(val);
+                    g.setFont(font(Font.BOLD, 12.5f));
+                    g.setColor(!total && k > 0.55f ? Color.WHITE : val == 0 ? MUTED : TEXT);
+                    g.drawString(s, x + (total ? 4 : 0) + (cwj - g.getFontMetrics().stringWidth(s)) / 2, y + 22);
+                }
+            }
+            g.dispose();
+        }
+    }
+    static Card chartCard(String title, String sub, JComponent chart) {
+        Card c = column(); c.setBorder(new EmptyBorder(18, 18, 18, 18));
+        c.add(label(title, 15.5f, Font.BOLD, TEXT));
+        if (sub != null) { c.add(gap(2)); c.add(new Wrap(sub, 12.5f, Font.PLAIN, MUTED)); }
+        c.add(gap(14)); c.add(chart);
+        return c;
+    }
+
+    /* ── Шинжилгээний тооцоо ── */
+    static LocalDate anFrom = LocalDate.now().withDayOfYear(1), anTo = LocalDate.now().withMonth(12).withDayOfMonth(31);
+    static class Analytics {
+        LocalDate from, to;
+        int trials, people, completed, hired, requested, accepted, cancelled; double rating;
+        String[] periods = {}; int[] periodVals = {}; boolean yearly;
+        LinkedHashMap<String, Integer> byProf = new LinkedHashMap<>(), byOrg = new LinkedHashMap<>(), interest = new LinkedHashMap<>(), demand = new LinkedHashMap<>();
+        String[] heatRows = {}, heatCols = {}; int[][] heat = {};
+        List<String> insights = new ArrayList<>();
+    }
+    static int num(Object o) { return o == null ? 0 : ((Number) o).intValue(); }
+    static LinkedHashMap<String, Integer> pairs(List<Object[]> rs) { LinkedHashMap<String, Integer> m = new LinkedHashMap<>(); for (Object[] r : rs) m.put(String.valueOf(r[0]), num(r[1])); return m; }
+    static String top(Map<String, Integer> m) { return m.isEmpty() ? null : m.keySet().iterator().next(); }
+
+    static Analytics computeAnalytics(LocalDate from, LocalDate to) throws SQLException {
+        Analytics a = new Analytics(); a.from = from; a.to = to;
+        String rng = "t.trial_date BETWEEN ? AND ?";
+        Object[] k = Db.rows("SELECT COUNT(*), COUNT(DISTINCT CASE WHEN t.status <> 'cancelled' THEN t.seeker_id END), SUM(t.status = 'completed'),"
+                + " SUM(t.hired), SUM(t.status = 'requested'), SUM(t.status = 'accepted'), SUM(t.status = 'cancelled'),"
+                + " AVG(CASE WHEN t.status = 'completed' THEN t.rating END) FROM trials t WHERE " + rng, from, to).get(0);
+        a.trials = num(k[0]); a.people = num(k[1]); a.completed = num(k[2]); a.hired = num(k[3]);
+        a.requested = num(k[4]); a.accepted = num(k[5]); a.cancelled = num(k[6]); a.rating = k[7] == null ? 0 : ((Number) k[7]).doubleValue();
+        // Сар (эсвэл урт хугацаанд он) бүрийн туршилт
+        long months = Period.between(from.withDayOfMonth(1), to.withDayOfMonth(1)).toTotalMonths() + 1;
+        a.yearly = months > 36;
+        LinkedHashMap<String, Integer> per = pairs(Db.rows("SELECT DATE_FORMAT(t.trial_date, '" + (a.yearly ? "%Y" : "%Y-%m") + "') p, COUNT(*) FROM trials t"
+                + " WHERE " + rng + " AND t.status <> 'cancelled' GROUP BY p ORDER BY p", from, to));
+        List<String> labels = new ArrayList<>(); List<Integer> vals = new ArrayList<>();
+        if (a.yearly) for (int y = from.getYear(); y <= to.getYear(); y++) { labels.add(String.valueOf(y)); vals.add(per.getOrDefault(String.valueOf(y), 0)); }
+        else for (LocalDate m = from.withDayOfMonth(1); !m.isAfter(to); m = m.plusMonths(1)) {
+            String key = String.format("%d-%02d", m.getYear(), m.getMonthValue());
+            labels.add(String.format("%02d.%02d", m.getYear() % 100, m.getMonthValue())); vals.add(per.getOrDefault(key, 0));
+        }
+        a.periods = labels.toArray(new String[0]); a.periodVals = vals.stream().mapToInt(Integer::intValue).toArray();
+        a.byProf = pairs(Db.rows("SELECT p.name, COUNT(*) c FROM trials t JOIN professions p ON p.profession_id = t.profession_id"
+                + " WHERE " + rng + " AND t.status <> 'cancelled' GROUP BY p.name ORDER BY c DESC, p.name", from, to));
+        a.byOrg = pairs(Db.rows("SELECT u.name, COUNT(*) c FROM trials t JOIN users u ON u.user_id = t.org_id"
+                + " WHERE " + rng + " AND t.status = 'completed' GROUP BY t.org_id, u.name ORDER BY c DESC, u.name LIMIT 7", from, to));
+        a.interest = pairs(Db.rows("SELECT p.name, COUNT(*) c FROM seekers s JOIN users u ON u.user_id = s.user_id AND u.is_banned = FALSE"
+                + " JOIN professions p ON p.profession_id = s.interest_id GROUP BY p.name ORDER BY c DESC, p.name"));
+        a.demand = pairs(Db.rows("SELECT p.name, SUM(o.slots) c FROM organizations o JOIN users u ON u.user_id = o.user_id AND u.is_banned = FALSE"
+                + " JOIN professions p ON p.profession_id = o.profession_id GROUP BY p.name ORDER BY c DESC, p.name"));
+        // Нас × мэргэжил
+        List<String> cols = new ArrayList<>(); for (String p : a.byProf.keySet()) { if (cols.size() == 5) break; cols.add(p); }
+        boolean other = a.byProf.size() > cols.size(); if (other) cols.add("Бусад");
+        int[][] m = new int[AGE_GROUPS.length][cols.size() + 1];
+        for (Object[] r : Db.rows("SELECT s.regno, t.trial_date, p.name FROM trials t JOIN seekers s ON s.user_id = t.seeker_id"
+                + " LEFT JOIN professions p ON p.profession_id = t.profession_id WHERE " + rng + " AND t.status <> 'cancelled'", from, to)) {
+            LocalDate d = r[1] instanceof LocalDate ? (LocalDate) r[1] : ((java.sql.Date) r[1]).toLocalDate();
+            int gi = ageGroup((String) r[0], d), ci = cols.indexOf(r[2] == null ? "" : (String) r[2]);
+            if (ci < 0) { if (!other) continue; ci = cols.size() - 1; }
+            m[gi][ci]++; m[gi][cols.size()]++;
+        }
+        List<String> rws = new ArrayList<>(); List<int[]> rv = new ArrayList<>();
+        for (int i = 0; i < AGE_GROUPS.length; i++) if (i < 5 || m[i][cols.size()] > 0) { rws.add(AGE_GROUPS[i]); rv.add(m[i]); }
+        a.heatRows = rws.toArray(new String[0]); a.heatCols = cols.toArray(new String[0]); a.heat = rv.toArray(new int[0][]);
+        if (a.trials == 0) a.heatRows = new String[0];
+        // Дүгнэлт
+        if (a.trials > 0) {
+            a.insights.add(a.people + " хүн нийт " + (a.trials - a.cancelled) + " удаа 1 өдрийн туршилтад хамрагдсан (цуцалсан " + a.cancelled + ").");
+            if (a.completed > 0) a.insights.add("Дууссан туршилтын " + Math.round(100.0 * a.hired / a.completed) + "% нь ажилд орсноор төгссөн.");
+        }
+        if (top(a.byProf) != null) a.insights.add("Хамгийн их туршсан мэргэжил: " + top(a.byProf) + " (" + a.byProf.get(top(a.byProf)) + ").");
+        if (top(a.byOrg) != null) a.insights.add("Хамгийн их дадлагажуулсан байгууллага: " + top(a.byOrg) + " (" + a.byOrg.get(top(a.byOrg)) + " туршилт).");
+        if (top(a.interest) != null) a.insights.add("Ажил хайгчид хамгийн их сонирхож буй мэргэжил: " + top(a.interest) + ".");
+        String gapName = null; int gap = 0;
+        for (Map.Entry<String, Integer> e : a.demand.entrySet()) { int d = e.getValue() - a.interest.getOrDefault(e.getKey(), 0); if (d > gap) { gap = d; gapName = e.getKey(); } }
+        if (gapName != null) a.insights.add("Хэрэгцээ сонирхлоос хамгийн их давсан мэргэжил: " + gapName + " (" + gap + " суудал илүү). Энэ чиглэлд ажил хайгчдыг урамшуулах хэрэгтэй.");
+        int best = -1, bestV = 0;
+        for (int i = 0; i < a.heat.length; i++) if (!a.heatRows[i].equals("Тодорхойгүй") && a.heat[i][a.heatCols.length] > bestV) { bestV = a.heat[i][a.heatCols.length]; best = i; }
+        if (best >= 0) a.insights.add("Хамгийн идэвхтэй насны бүлэг: " + a.heatRows[best] + " (" + bestV + " туршилт).");
+        return a;
+    }
+    static String[] keys(Map<String, Integer> m) { return m.keySet().toArray(new String[0]); }
+    static int[] vals(Map<String, Integer> m) { return m.values().stream().mapToInt(Integer::intValue).toArray(); }
+
+    /* ── Админ: Шинжилгээ ── */
+    static JPanel adminAnalytics() {
+        JPanel p = vbox();
+        p.add(pageTitle("Шинжилгээ", "Туршилт, сонирхол, хэрэгцээний тоон мэдээ. Зөвхөн админд харагдана.")); p.add(gap(20));
+        Card rc = column();
+        rc.add(row(new IconTile("calendar", 40, SOFT, ON_SOFT, false), textPair("Хугацааны завсраар хайх", "Эхлэх, дуусах огноогоо оруулах эсвэл бэлэн сонголтоос сонгоно"), null));
+        rc.add(gap(14));
+        Field fromF = new Field("Эхлэх огноо", "2026-01-01", anFrom.toString(), false, "calendar");
+        Field toF = new Field("Дуусах огноо", "2026-12-31", anTo.toString(), false, "calendar");
+        JPanel results = vbox();
+        Analytics[] last = {null};
+        Runnable run = () -> {
+            LocalDate f, t;
+            try { f = LocalDate.parse(fromF.text()); } catch (Exception e) { fromF.error("Огноог ЖЖЖЖ-СС-ӨӨ хэлбэрээр бичнэ үү"); return; }
+            try { t = LocalDate.parse(toF.text()); } catch (Exception e) { toF.error("Огноог ЖЖЖЖ-СС-ӨӨ хэлбэрээр бичнэ үү"); return; }
+            if (t.isBefore(f)) { toF.error("Дуусах огноо эхлэхээс хойш байх ёстой"); return; }
+            anFrom = f; anTo = t;
+            last[0] = fillAnalytics(results);
+        };
+        LocalDate now = LocalDate.now();
+        Object[][] presets = {
+            {"Энэ сар", now.withDayOfMonth(1), now.withDayOfMonth(now.lengthOfMonth())},
+            {"Сүүлийн 3 сар", now.minusMonths(2).withDayOfMonth(1), now.withDayOfMonth(now.lengthOfMonth())},
+            {"Энэ жил", now.withDayOfYear(1), now.withMonth(12).withDayOfMonth(31)},
+            {"Өнгөрсөн жил", now.minusYears(1).withDayOfYear(1), now.minusYears(1).withMonth(12).withDayOfMonth(31)},
+            {"Бүх хугацаа", null, null}};
+        JPanel pg = rgrid(120, 8);
+        for (Object[] pr : presets) {
+            RoundButton b = small((String) pr[0], FIELD, null).style(FIELD, TEXT);
+            b.addActionListener(e -> {
+                LocalDate f = (LocalDate) pr[1], t = (LocalDate) pr[2];
+                if (f == null) {
+                    try {
+                        Object[] mm = Db.rows("SELECT MIN(trial_date), MAX(trial_date) FROM trials").get(0);
+                        f = mm[0] == null ? now : (mm[0] instanceof LocalDate ? (LocalDate) mm[0] : ((java.sql.Date) mm[0]).toLocalDate());
+                        t = mm[1] == null ? now : (mm[1] instanceof LocalDate ? (LocalDate) mm[1] : ((java.sql.Date) mm[1]).toLocalDate());
+                    } catch (SQLException ex) { info("Өгөгдлийн сан", Db.explain(ex)); return; }
+                }
+                fromF.in.setText(f.toString()); toF.in.setText(t.toString()); run.run();
+            });
+            pg.add(b);
+        }
+        rc.add(pg); rc.add(gap(14));
+        rc.add(grid(2, fromF, toF));
+        onEnter(run, fromF, toF);
+        rc.add(grid(2, button("Хайх", PRIMARY, run).icon("search"),
+                       button("Тайлан татах", SURFACE, () -> { if (last[0] != null) exportReport(last[0]); }).ghost().icon("download")));
+        p.add(rc); p.add(gap(18)); p.add(results);
+        last[0] = fillAnalytics(results);
+        return screen(null, page(p, 28, 22, 1080), null);
+    }
+
+    static Analytics fillAnalytics(JPanel results) {
+        results.removeAll();
+        Analytics a;
+        try { a = computeAnalytics(anFrom, anTo); }
+        catch (SQLException e) { e.printStackTrace(); results.add(emptyState("x", Db.explain(e))); results.revalidate(); results.repaint(); return null; }
+        renderAnalytics(results, a);
+        return a;
+    }
+    static void renderAnalytics(JPanel results, Analytics a) {
+        results.add(label(a.from + "  —  " + a.to + " хооронд", 13f, Font.BOLD, MUTED)); results.add(gap(10));
+        JPanel kpi = rgrid(150, 12, 5);
+        kpi.add(statCard("" + a.trials, "Нийт туршилт", PRIMARY, "compass"));
+        kpi.add(statCard("" + a.people, "Хамрагдсан хүн", BLUE, "users"));
+        kpi.add(statCard("" + a.completed, "Амжилттай дууссан", GREEN, "check"));
+        kpi.add(statCard("" + a.hired, "Ажилд орсон", VIOLET, "briefcase"));
+        kpi.add(statCard(a.rating == 0 ? "—" : String.format("%.1f", a.rating), "Дундаж үнэлгээ (5)", AMBER, "star"));
+        results.add(kpi); results.add(gap(14));
+
+        if (!a.insights.isEmpty()) {
+            Card ins = column();
+            ins.add(row(new IconTile("info", 40, alpha(LIME, 120), INK, false), textPair("Дүгнэлт", "Сонгосон хугацааны гол үзүүлэлтүүд"), null));
+            ins.add(gap(12));
+            for (String s : a.insights) {
+                JPanel r = new JPanel(new BorderLayout(10, 0)) { @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); } };
+                r.setOpaque(false); r.setAlignmentX(Component.LEFT_ALIGNMENT);
+                JPanel dot = new JPanel(new BorderLayout()); dot.setOpaque(false); dot.add(new Badge("•", 18, SOFT, ON_SOFT, true), BorderLayout.NORTH);
+                r.add(dot, BorderLayout.WEST); r.add(new Wrap(s, 13.5f, Font.PLAIN, TEXT), BorderLayout.CENTER);
+                ins.add(r); ins.add(gap(8));
+            }
+            results.add(ins); results.add(gap(14));
+        }
+
+        JPanel two = rgrid(380, 12, 2);
+        two.add(chartCard(a.yearly ? "Он бүрийн туршилт" : "Сар бүрийн туршилт", "Цуцалсныг тооцохгүй", new LineChart(a.periods, a.periodVals)));
+        two.add(chartCard("Туршилтын төлөв", "Хүсэлт → зөвшөөрсөн → дууссан",
+                new Ratio(new int[]{a.requested, a.accepted, a.completed, a.cancelled}, new Color[]{AMBER, BLUE, GREEN, RED},
+                          new String[]{"Хүсэлт", "Зөвшөөрсөн", "Дууссан", "Цуцалсан"}) {
+                    { setPreferredSize(new Dimension(100, 84)); setMaximumSize(new Dimension(Integer.MAX_VALUE, 84)); }
+                    @Override protected void paintComponent(Graphics g) {
+                        // Тайлбар олон мөрт багтахын тулд өөрийнхөөрөө зурна
+                        Graphics2D g2 = smooth(g); int w = getWidth(), tot = 0; for (int x : v) tot += x;
+                        g2.setClip(new RoundRectangle2D.Double(0, 0, w, 14, 14, 14)); g2.setColor(LINE); g2.fillRect(0, 0, w, 14);
+                        double x = 0; for (int i = 0; i < v.length; i++) { double ww = tot == 0 ? 0 : w * (double) v[i] / tot; g2.setColor(c[i]); g2.fill(new Rectangle2D.Double(x, 0, ww + 1, 14)); x += ww; }
+                        g2.setClip(null); g2.setFont(font(Font.PLAIN, 12.5f));
+                        for (int i = 0; i < v.length; i++) {
+                            int cx = (i % 2) * (w / 2), cy = 38 + (i / 2) * 24;
+                            g2.setColor(c[i]); g2.fill(new Ellipse2D.Double(cx, cy - 9, 10, 10));
+                            g2.setColor(MUTED); g2.drawString(n[i] + "  " + v[i] + (tot > 0 ? " (" + Math.round(100.0 * v[i] / tot) + "%)" : ""), cx + 16, cy);
+                        }
+                        g2.dispose();
+                    }
+                }));
+        two.add(chartCard("Аль мэргэжлийг илүү туршиж байна", "Туршилтын тоо, мэргэжлээр", new HBars(keys(a.byProf), vals(a.byProf), PRIMARY, "Туршилт", null, null, null)));
+        two.add(chartCard("Хамгийн их дадлагажуулсан байгууллага", "Амжилттай дууссан туршилтын тоо", new HBars(keys(a.byOrg), vals(a.byOrg), GREEN, "Дууссан", null, null, null)));
+        // Хэрэгцээ ба сонирхол: хоёр жагсаалтын нэгдэл
+        LinkedHashSet<String> all = new LinkedHashSet<>(a.demand.keySet()); all.addAll(a.interest.keySet());
+        String[] dl = all.toArray(new String[0]); int[] dv = new int[dl.length], iv = new int[dl.length];
+        for (int i = 0; i < dl.length; i++) { dv[i] = a.demand.getOrDefault(dl[i], 0); iv[i] = a.interest.getOrDefault(dl[i], 0); }
+        two.add(chartCard("Хэрэгцээтэй мэргэжил ба сонирхол", "Байгууллагуудын туршилтын суудал ба ажил хайгчдын сонирхол (одоогийн байдлаар)",
+                new HBars(dl, dv, CORAL, "Хэрэгцээ (суудал)", iv, BLUE, "Сонирхол (хүн)")));
+        two.add(chartCard("Ажил хайгчдын сонирхол", "Профайлдаа сонгосон мэргэжил", new HBars(keys(a.interest), vals(a.interest), VIOLET, "Хүн", null, null, null)));
+        results.add(two); results.add(gap(14));
+        results.add(chartCard("Нас ба мэргэжил", "Сонгосон хугацаанд ямар насны хүмүүс ямар ажлыг туршсан (туршилтын тоо). Нас регистрийн дугаараас тооцогдоно.",
+                new HeatTable(a.heatRows, a.heatCols, a.heat)));
+        results.revalidate(); results.repaint();
+    }
+
+    static void exportReport(Analytics a) {
+        File f = appFile("careerexplorer_tailan_" + a.from + "_" + a.to + ".csv");
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
+            w.write('﻿');
+            w.write(APP + " — тайлан\r\nХугацаа," + a.from + "," + a.to + "\r\nГаргасан," + LocalDateTime.now().withNano(0) + "\r\n\r\n");
+            w.write("Үзүүлэлт,Утга\r\nНийт туршилт," + a.trials + "\r\nХамрагдсан хүн," + a.people + "\r\nДууссан," + a.completed
+                    + "\r\nАжилд орсон," + a.hired + "\r\nХүсэлт," + a.requested + "\r\nЗөвшөөрсөн," + a.accepted + "\r\nЦуцалсан," + a.cancelled
+                    + "\r\nДундаж үнэлгээ," + String.format(Locale.ROOT, "%.2f", a.rating) + "\r\n\r\n");
+            w.write("Дүгнэлт\r\n"); for (String s : a.insights) w.write(csv(s) + "\r\n"); w.write("\r\n");
+            w.write((a.yearly ? "Он" : "Сар") + ",Туршилт\r\n"); for (int i = 0; i < a.periods.length; i++) w.write(a.periods[i] + "," + a.periodVals[i] + "\r\n");
+            w.write("\r\nМэргэжил,Туршилт\r\n"); for (Map.Entry<String, Integer> e : a.byProf.entrySet()) w.write(csv(e.getKey()) + "," + e.getValue() + "\r\n");
+            w.write("\r\nБайгууллага,Дууссан туршилт\r\n"); for (Map.Entry<String, Integer> e : a.byOrg.entrySet()) w.write(csv(e.getKey()) + "," + e.getValue() + "\r\n");
+            LinkedHashSet<String> all = new LinkedHashSet<>(a.demand.keySet()); all.addAll(a.interest.keySet());
+            w.write("\r\nМэргэжил,Хэрэгцээ (суудал),Сонирхол (хүн)\r\n");
+            for (String k : all) w.write(csv(k) + "," + a.demand.getOrDefault(k, 0) + "," + a.interest.getOrDefault(k, 0) + "\r\n");
+            w.write("\r\nНас"); for (String c : a.heatCols) w.write("," + csv(c)); w.write(",Нийт\r\n");
+            for (int i = 0; i < a.heatRows.length; i++) { w.write(a.heatRows[i]); for (int x : a.heat[i]) w.write("," + x); w.write("\r\n"); }
+        } catch (IOException e) { e.printStackTrace(); info("Алдаа", "Тайлан үүсгэж чадсангүй.\nФолдерын бичих эрхийг шалгана уу."); return; }
+        if (dialog(APP, message("Тайлан бэлэн", "Excel-ээр нээж болно.\n" + f.getAbsolutePath()), "Хавтас нээх", PRIMARY, "Хаах")) {
+            try { Desktop.getDesktop().open(f.getAbsoluteFile().getParentFile()); } catch (Exception e) { info("Хавтас нээгдсэнгүй", f.getAbsoluteFile().getParent()); }
+        }
+    }
+
+    /* ── Мэдээ ── */
+    static String audienceName(String a) { return "seeker".equals(a) ? "Ажил хайгчид" : "org".equals(a) ? "Байгууллагууд" : "Бүх хэрэглэгч"; }
+    static Card newsCard(News n, Runnable onDelete) {
+        Card c = column(); c.setBorder(new EmptyBorder(16, 18, 18, 16));
+        JPanel top = hbox();
+        top.add(chip(audienceName(n.audience), SOFT, ON_SOFT)); top.add(hgap(8));
+        top.add(label(fmtTime(n.created), 12f, Font.PLAIN, MUTED)); top.add(Box.createHorizontalGlue());
+        if (onDelete != null) top.add(new IconBtn("trash", 16, RED, "Мэдээ устгах", onDelete));
+        c.add(top); c.add(gap(10));
+        c.add(new Wrap(n.title, 15.5f, Font.BOLD, TEXT)); c.add(gap(4));
+        String body = n.body.length() > 140 && onDelete == null ? n.body.substring(0, 137) + "…" : n.body;
+        c.add(new Wrap(body, 13.5f, Font.PLAIN, MUTED));
+        if (onDelete == null) clickable(c, () -> {
+            JPanel b = vbox(); b.add(chip(audienceName(n.audience), SOFT, ON_SOFT)); b.add(gap(10));
+            b.add(new Wrap(n.title, 18f, Font.BOLD, TEXT)); b.add(gap(4));
+            b.add(label(fmtTime(n.created) + (n.author != null ? " · " + n.author : ""), 12f, Font.PLAIN, MUTED)); b.add(gap(12));
+            b.add(new Wrap(n.body, 14f, Font.PLAIN, TEXT));
+            dialog("Мэдээ", b, "Хаах", PRIMARY, null);
+        });
+        return c;
+    }
+    /** Хэрэглэгчийн нүүрэнд харагдах мэдээ (тухайн хэрэглэгчид хамаарах сүүлийн 3). */
+    static JPanel newsSection(String role) {
+        JPanel p = vbox();
+        List<News> list;
+        try { list = Db.loadNews(20); } catch (SQLException e) { e.printStackTrace(); return p; }
+        JPanel g = rgrid(280, 12, 3); int n = 0;
+        for (News x : list) if ((x.audience.equals("all") || x.audience.equals(role)) && n < 3) { g.add(newsCard(x, null)); n++; }
+        if (n == 0) return p;
+        p.add(split(heading("Мэдээ, мэдээлэл"), chip("Шинэ", LIME, INK))); p.add(gap(12)); p.add(g); p.add(gap(28));
+        return p;
+    }
+    /** Олон мөрт текст талбар (мэдээний агуулга). */
+    static class TArea extends JPanel {
+        final JTextArea ta = new JTextArea(5, 20);
+        TArea(String title, String hint) {
+            setLayout(new BoxLayout(this, BoxLayout.Y_AXIS)); setOpaque(false); setAlignmentX(Component.LEFT_ALIGNMENT);
+            JLabel t = label(title, 12.5f, Font.BOLD, MUTED); add(t); add(gap(6));
+            ta.setLineWrap(true); ta.setWrapStyleWord(true); ta.setFont(font(Font.PLAIN, 14.5f)); ta.setOpaque(false);
+            ta.setForeground(TEXT); ta.setCaretColor(TEXT); ta.setBorder(null); ta.setSelectionColor(PRIMARY); ta.setSelectedTextColor(Color.WHITE);
+            ta.setToolTipText(hint);
+            JPanel box = new JPanel(new BorderLayout()) {
+                @Override protected void paintComponent(Graphics g) {
+                    Graphics2D g2 = smooth(g); boolean f = ta.isFocusOwner();
+                    g2.setColor(f ? SURFACE : FIELD); g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14);
+                    g2.setColor(f ? PRIMARY : LINE); g2.setStroke(new BasicStroke(f ? 1.6f : 1f)); g2.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 14, 14);
+                    if (ta.getDocument().getLength() == 0) { g2.setColor(alpha(MUTED, 160)); g2.setFont(ta.getFont()); g2.drawString(hint, 14, 26); }
+                    g2.dispose();
+                }
+                @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+            };
+            box.setOpaque(false); box.setBorder(new EmptyBorder(10, 14, 10, 12)); box.setAlignmentX(Component.LEFT_ALIGNMENT);
+            box.add(ta);
+            ta.addFocusListener(new FocusAdapter() { @Override public void focusGained(FocusEvent e) { box.repaint(); } @Override public void focusLost(FocusEvent e) { box.repaint(); } });
+            ta.getDocument().addDocumentListener(new DocumentListener() {
+                @Override public void insertUpdate(DocumentEvent e) { box.repaint(); } @Override public void removeUpdate(DocumentEvent e) { box.repaint(); }
+                @Override public void changedUpdate(DocumentEvent e) { }
+            });
+            add(box); add(gap(12));
+        }
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+    }
+    static JPanel adminNews() {
+        JPanel p = vbox();
+        p.add(pageTitle("Мэдээ, мэдээлэл", "Нийтэлсэн мэдээ хэрэглэгчдийн нүүр хуудсанд харагдана.")); p.add(gap(20));
+        Card form = column(); form.setBorder(new EmptyBorder(20, 20, 18, 20));
+        form.add(row(new IconTile("megaphone", 40, SOFT, ON_SOFT, false), textPair("Шинэ мэдээ", null), null)); form.add(gap(14));
+        Field title = new Field("Гарчиг", "Жишээ: Өвлийн туршилтын хөтөлбөр эхэллээ", "", false, null);
+        TArea body = new TArea("Агуулга", "Мэдээний дэлгэрэнгүй текст…");
+        form.add(title); form.add(body);
+        form.add(label("Хэнд харагдах вэ?", 12.5f, Font.BOLD, MUTED)); form.add(gap(6));
+        String[] aud = {"all", "seeker", "org"}; String[] audN = {"Бүх хэрэглэгч", "Ажил хайгчид", "Байгууллагууд"};
+        String[] chosen = {"all"}; RoundButton[] ab = new RoundButton[3];
+        Runnable paintAud = () -> { for (int i = 0; i < 3; i++) ab[i].style(aud[i].equals(chosen[0]) ? PRIMARY : FIELD, aud[i].equals(chosen[0]) ? Color.WHITE : MUTED); };
+        for (int i = 0; i < 3; i++) { final int k = i; ab[i] = small(audN[i], FIELD, () -> { chosen[0] = aud[k]; paintAud.run(); }); ab[i].setBorder(new EmptyBorder(9, 4, 9, 4)); }
+        paintAud.run();
+        JPanel seg = grid(3, ab); ((GridLayout) seg.getLayout()).setHgap(6);
+        form.add(seg); form.add(gap(16));
+        form.add(button("Нийтлэх", PRIMARY, () -> {
+            String t = title.text(), b = body.ta.getText().trim();
+            if (t.isEmpty()) { title.error("Гарчиг бичнэ үү"); return; }
+            if (t.length() > 150) { title.error("Гарчиг 150 тэмдэгтээс хэтрэхгүй"); return; }
+            if (b.isEmpty()) { body.ta.requestFocusInWindow(); toast("Агуулга бичнэ үү"); return; }
+            if (!db(() -> Db.insertNews(t, b, chosen[0], adminId))) return;
+            adminTab = "news"; show("admin"); toast("Мэдээ нийтлэгдлээ");
+        }).icon("megaphone"));
+        p.add(form); p.add(gap(24));
+        p.add(heading("Нийтэлсэн мэдээ")); p.add(gap(12));
+        List<News> list;
+        try { list = Db.loadNews(100); } catch (SQLException e) { e.printStackTrace(); list = new ArrayList<>(); }
+        if (list.isEmpty()) p.add(emptyState("megaphone", "Одоогоор мэдээ алга."));
+        else {
+            JPanel g = rgrid(330, 12);
+            for (News n : list) g.add(newsCard(n, () -> {
+                if (!confirm("Мэдээ устгах уу?", "\"" + n.title + "\" мэдээг устгана.", "Устгах", RED)) return;
+                if (db(() -> Db.deleteNews(n.id))) { adminTab = "news"; show("admin"); toast("Мэдээ устгагдлаа"); }
+            }));
+            p.add(g);
+        }
+        return screen(null, page(p, 28, 22, 1080), null);
+    }
+
+    /* ── 1 өдрийн туршилт: ажил хайгч хүсэлт илгээх, байгууллага шийдвэрлэх ── */
+    static LocalDate nextWorkday() {
+        LocalDate d = LocalDate.now().plusDays(1);
+        while (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY) d = d.plusDays(1);
+        return d;
+    }
+    static void requestTrial(User org) {
+        try {
+            if (!Db.loadTrials("t.seeker_id = ? AND t.org_id = ? AND t.status IN ('requested','accepted')", me.id, org.id).isEmpty()) {
+                info("Хүсэлт илгээгдсэн байна", "Та \"" + org.name + "\"-д туршилтын хүсэлт аль хэдийн илгээсэн байна. Профайл хэсгээс төлөвийг харна уу.");
+                return;
+            }
+        } catch (SQLException e) { info("Өгөгдлийн сан", Db.explain(e)); return; }
+        LocalDate d = nextWorkday();
+        String prof = profName(org.professionId);
+        if (!confirm("Туршилтад бүртгүүлэх үү?", org.name + (prof != null ? "\nМэргэжил: " + prof : "") + "\nОгноо: " + fmtDate(d)
+                + "\n\nБайгууллага хүсэлтийг зөвшөөрсний дараа тантай холбогдоно.", "Бүртгүүлэх", PRIMARY)) return;
+        if (!db(() -> Db.insertTrial(me.id, org.id, org.professionId, d))) return;
+        toast("Туршилтын хүсэлт илгээгдлээ");
+        for (Runnable r : new ArrayList<>(savedListeners)) r.run();
+    }
+    static Card trialCard(Trial t, boolean forOrg, Runnable refresh) {
+        Card c = new Card(); c.setLayout(new BorderLayout(0, 12)); c.setBorder(new EmptyBorder(14, 16, 16, 14));
+        String who = forOrg ? t.seekerName : t.orgName;
+        JPanel tx = vbox();
+        tx.add(label(who, 15f, Font.BOLD, TEXT)); tx.add(gap(3));
+        JLabel meta = label(fmtDate(t.date) + (t.profName != null ? " · " + t.profName : ""), 12.5f, Font.PLAIN, MUTED);
+        meta.setIcon(new Ico("calendar", 14, MUTED)); meta.setIconTextGap(5); tx.add(meta);
+        if (forOrg) {
+            User s = byId(t.seekerId);
+            if (s != null) { tx.add(gap(3)); JLabel ph = label(s.phone, 12.5f, Font.PLAIN, MUTED); ph.setIcon(new Ico("phone", 14, MUTED)); ph.setIconTextGap(5); tx.add(ph); }
+        }
+        c.add(row(new Avatar(null, who, 44, pal(t.id)), tx, statusChip(t.status)), BorderLayout.NORTH);
+        List<JComponent> btns = new ArrayList<>();
+        if (forOrg && t.status.equals("requested")) {
+            btns.add(small("Зөвшөөрөх", PRIMARY, () -> { if (db(() -> Db.setTrialStatus(t.id, "accepted"))) { toast("Зөвшөөрлөө"); refresh.run(); } }).icon("check"));
+            btns.add(small("Татгалзах", SURFACE, () -> { if (db(() -> Db.setTrialStatus(t.id, "cancelled"))) { toast("Татгалзлаа"); refresh.run(); } }).ghost().icon("x"));
+        } else if (forOrg && t.status.equals("accepted")) {
+            btns.add(small("Дууссан", GREEN, () -> {
+                boolean hired = confirm("Туршилт дууслаа", t.seekerName + "-г ажилд авах уу?\n(Шинжилгээнд \"Ажилд орсон\" гэж тооцогдоно)", "Ажилд авсан", GREEN);
+                if (db(() -> Db.completeTrial(t.id, hired))) { toast(hired ? "Баяр хүргэе! Ажилд авсан гэж тэмдэглэлээ" : "Дууссан гэж тэмдэглэлээ"); refresh.run(); }
+            }).icon("check"));
+            btns.add(small("Цуцлах", SURFACE, () -> { if (db(() -> Db.setTrialStatus(t.id, "cancelled"))) refresh.run(); }).ghost().icon("x"));
+        } else if (!forOrg && (t.status.equals("requested") || t.status.equals("accepted"))) {
+            btns.add(small("Цуцлах", SURFACE, () -> {
+                if (!confirm("Хүсэлт цуцлах уу?", t.orgName + " · " + fmtDate(t.date), "Цуцлах", RED)) return;
+                if (db(() -> Db.setTrialStatus(t.id, "cancelled"))) { toast("Цуцаллаа"); refresh.run(); }
+            }).ghost().icon("x"));
+        }
+        if (!btns.isEmpty()) c.add(grid(btns.size(), btns.toArray(new JComponent[0])), BorderLayout.SOUTH);
+        return c;
+    }
+    /** Туршилтын жагсаалт (байгууллагад ирсэн хүсэлт / ажил хайгчийн өөрийн туршилт). */
+    static JPanel trialsSection(boolean forOrg) {
+        JPanel holder = vbox();
+        Runnable[] fill = {null};
+        fill[0] = () -> {
+            holder.removeAll();
+            List<Trial> list;
+            try {
+                list = forOrg ? Db.loadTrials("t.org_id = ? AND t.status IN ('requested','accepted')", me.id)
+                              : Db.loadTrials("t.seeker_id = ?", me.id);
+            } catch (SQLException e) { e.printStackTrace(); holder.revalidate(); return; }
+            if (forOrg) {
+                // Шинэ хүсэлтүүд эхэнд, дараа нь өнөөдөртэй хамгийн ойр огноотой нь
+                long now = LocalDate.now().toEpochDay();
+                list.sort(Comparator.comparingInt((Trial t) -> t.status.equals("requested") ? 0 : 1)
+                        .thenComparingLong(t -> Math.abs(t.date.toEpochDay() - now)));
+            }
+            int total = list.size();
+            if (list.size() > 6) list = list.subList(0, 6);
+            holder.add(split(heading(forOrg ? "Туршилтын хүсэлтүүд" : "Миний туршилтууд"), chip(total + "", SOFT, ON_SOFT))); holder.add(gap(12));
+            if (list.isEmpty()) holder.add(emptyState("calendar", forOrg ? "Одоогоор шийдвэрлэх хүсэлт алга." : "Та одоогоор туршилтад бүртгүүлээгүй байна. Нүүр хуудаснаас байгууллага сонгоод бүртгүүлээрэй."));
+            else { JPanel g = rgrid(330, 12); for (Trial t : list) g.add(trialCard(t, forOrg, fill[0])); holder.add(g); }
+            if (total > 6) { holder.add(gap(8)); holder.add(label("Эхний 6-г харуулж байна (нийт " + total + ")", 12f, Font.PLAIN, MUTED)); }
+            holder.add(gap(28));
+            holder.revalidate(); holder.repaint();
+        };
+        fill[0].run();
+        savedListeners.add(fill[0]);
+        return holder;
     }
 }
